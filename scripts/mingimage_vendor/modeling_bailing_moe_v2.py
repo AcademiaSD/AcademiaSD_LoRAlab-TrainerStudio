@@ -1929,8 +1929,11 @@ class BailingMoeV2ForCausalLM(BailingMoeV2PreTrainedModel, GenerationMixin):
 
         hidden_states = outputs[0]
 
-        logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :])
-        # logits = logits.float()
+        if num_logits_to_keep is None and labels is None:
+            logits = None
+        else:
+            slice_hs = hidden_states if num_logits_to_keep is None else hidden_states[:, -num_logits_to_keep:, :]
+            logits = self.lm_head(slice_hs)
 
         loss = None
         aux_loss = None

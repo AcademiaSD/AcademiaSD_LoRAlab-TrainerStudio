@@ -389,6 +389,10 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
                 self.connector = AutoModelForCausalLM.from_pretrained(inference_model_path, subfolder='connector', dtype=torch_dtype)
                 for layer in self.connector.model.layers:
                     layer.self_attn.is_causal = False
+                if hasattr(self.connector, "lm_head"):
+                    self.connector.lm_head = nn.Identity()
+                if hasattr(self.connector, "model") and hasattr(self.connector.model, "embed_tokens"):
+                    self.connector.model.embed_tokens = nn.Identity()
                 self.connector.to(device)
                 
                 
@@ -709,6 +713,7 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
                     image_mask=image_mask,
                     audio_mask=None,
                     output_hidden_states=True,
+                    num_logits_to_keep=None,
                 )
                 hidden_states = outputs.hidden_states[-1]
         else:
@@ -732,7 +737,9 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
                 directvlm_hidden_states = outputs.hidden_states[-1].to(labels.device)[:, :directvlm_max_valid_ind, :] * use_input_mask.unsqueeze(-1)
             
             directvlm_hidden_states = directvlm_hidden_states.detach()
-            directvlm_hidden_states = self.proj_directvlm(directvlm_hidden_states)
+            directvlm_hidden_states = self.proj_directvlm(
+                directvlm_hidden_states.to(next(self.proj_directvlm.parameters()).device)
+            )
 
         scale_embeds = None
         if self.use_learnable_token_condition:
@@ -749,16 +756,27 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
                 ][-1]
                 
                 scale_hidden = hidden_states_gen[:, scale_start_idx : scale_end_idx, :]
-                scale_embeds = self.proj_in(scale_hidden)
+                scale_embeds = self.proj_in(scale_hidden.to(self.proj_in.weight.device))
                 seq_shape = scale_embeds.shape
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                    scale_embeds = self.connector(
-                        inputs_embeds=scale_embeds, 
-                        attention_mask=torch.ones(seq_shape[0],1,seq_shape[1],seq_shape[1]).to(scale_embeds.device), 
-                        output_hidden_states=True
-                    ).hidden_states[-1]
-                    
-                scale_embeds = self.proj_out(scale_embeds)
+                connector_param = next(self.connector.parameters(), None)
+                connector_dev = connector_param.device if connector_param is not None else scale_embeds.device
+                stage = (getattr(self, "_stage_connector", False) or connector_dev.type == "cpu") and scale_embeds.device.type == "cuda"
+                if stage and connector_dev != scale_embeds.device:
+                    self.connector.to(scale_embeds.device)
+                try:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                        scale_embeds = self.connector.model(
+                            inputs_embeds=scale_embeds,
+                            attention_mask=torch.ones(seq_shape[0], 1, seq_shape[1], seq_shape[1], device=scale_embeds.device),
+                            use_cache=False,
+                            return_dict=True,
+                        ).last_hidden_state
+                finally:
+                    if stage:
+                        self.connector.to("cpu")
+                        torch.cuda.empty_cache()
+
+                scale_embeds = self.proj_out(scale_embeds.to(self.proj_out.weight.device))
                 # normalize
                 if self.connector_norm:
                     scale_embeds = torch.nn.functional.normalize(scale_embeds, dim=-1)
