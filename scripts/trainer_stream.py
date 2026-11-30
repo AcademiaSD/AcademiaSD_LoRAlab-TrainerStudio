@@ -95,13 +95,9 @@ class TrainerStream:
             self._done = None
             self._progress = None
             self._script = script_name
-            env = os.environ.copy()
-            if "PYTORCH_ALLOC_CONF" not in env:
-                env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True,garbage_collection_threshold:0.8")
             self._proc = subprocess.Popen(
                 [sys.executable, "-u", str(script_path)],
                 cwd=str(self.base_dir),
-                env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
