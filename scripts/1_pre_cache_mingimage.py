@@ -19,12 +19,17 @@ import math
 import json
 import warnings
 import sys
+import weakref
+
+if "PYTORCH_ALLOC_CONF" not in os.environ:
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True,garbage_collection_threshold:0.8")
 
 import torch
 import torchvision.transforms.functional as F_vision
 from PIL import Image
 
 import cache_names
+import gpu_stats
 from i18n import t
 import settings_limits
 import preview_prompts
@@ -133,7 +138,8 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 
 def free_vram():
     gc.collect()
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def get_hf_token():
@@ -255,6 +261,108 @@ def mllm_is_prequantized():
         return False
 
 
+def detach_word_embeddings(model):
+    lm = getattr(model, "model", None)
+    inner = getattr(lm, "model", None)
+    emb = getattr(inner, "word_embeddings", None)
+    if emb is None:
+        return None, None
+    if hasattr(emb, "_hf_hook"):
+        from accelerate.hooks import remove_hook_from_module
+        remove_hook_from_module(emb)
+    if getattr(emb, "weight", None) is None or emb.weight.is_meta:
+        return None, None
+    inner.word_embeddings = torch.nn.Identity()
+    return inner, emb
+
+
+def park_word_embeddings(embed, host):
+    if embed is None:
+        return embed
+    if hasattr(embed, "_hf_hook"):
+        from accelerate.hooks import remove_hook_from_module
+        remove_hook_from_module(embed)
+    if getattr(embed, "weight", None) is None or embed.weight.is_meta:
+        return embed
+    if embed.weight.device.type != "cpu":
+        embed.to("cpu")
+    if getattr(embed, "_ming_parked", False):
+        return embed
+    host_ref = weakref.ref(host)
+
+    def _ids_to_cpu(mod, args):
+        if mod.weight.device.type != "cpu":
+            return None
+        return tuple(a.to("cpu") if torch.is_tensor(a) else a for a in args)
+
+    def _out_to_device(mod, args, out):
+        owner = host_ref()
+        if mod.weight.device.type != "cpu" or owner is None:
+            return None
+        target = None
+        for param in owner.parameters():
+            if param is mod.weight or param.is_meta:
+                continue
+            if param.device.type == "cuda":
+                return out.to(param.device)
+            if target is None:
+                target = param.device
+        if target is not None:
+            return out.to(target)
+        hook = getattr(owner, "_hf_hook", None)
+        if hook is not None and getattr(hook, "execution_device", None) is not None:
+            return out.to(torch.device(hook.execution_device))
+        return out
+
+    embed.register_forward_pre_hook(_ids_to_cpu)
+    embed.register_forward_hook(_out_to_device)
+    embed._ming_parked = True
+    return embed
+
+
+def _prepare_ming_vram(model, device):
+    if not str(device).startswith("cuda"):
+        return model
+    lm = getattr(model, "model", None)
+    if lm is not None and hasattr(lm, "lm_head"):
+        if hasattr(lm.lm_head, "_hf_hook"):
+            from accelerate.hooks import remove_hook_from_module
+            remove_hook_from_module(lm.lm_head)
+        lm.lm_head = torch.nn.Identity()
+    inner, emb = detach_word_embeddings(model)
+    if inner is not None and emb is not None:
+        try:
+            emb.to("cpu")
+        finally:
+            inner.word_embeddings = emb
+            park_word_embeddings(emb, inner)
+    inner = emb = lm = None
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    for attr in ("query_tokens_dict", "proj_in", "proj_out", "proj_directvlm"):
+        mod = getattr(model, attr, None)
+        if mod is not None:
+            mod.to(device=device, dtype=torch.bfloat16)
+    connector = getattr(model, "connector", None)
+    if connector is not None:
+        if hasattr(connector, "lm_head"):
+            connector.lm_head = torch.nn.Identity()
+        if hasattr(connector, "model") and hasattr(connector.model, "embed_tokens"):
+            connector.model.embed_tokens = torch.nn.Identity()
+        free_bytes, _ = gpu_stats.mem_get_info()
+        if free_bytes >= int(4.5 * 1024**3):
+            connector.to(device)
+            model._stage_connector = False
+        else:
+            connector.to("cpu")
+            model._stage_connector = True
+    connector = None
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return model
+
+
 def load_text_encoder(device="cuda"):
     """MLLM en 4 bits (o BF16 repartido) sin cargar el DiT."""
     mode = TEXT_ENCODER
@@ -263,7 +371,7 @@ def load_text_encoder(device="cuda"):
         attn_implementation="eager",   # el LLM de Bailing solo implementa eager / flash_attention_2
         load_image_gen=True,
         load_image_gen_diffusion=False,
-        image_gen_device=device,
+        image_gen_device="cpu",
     )
     if mllm_is_prequantized():
         if mode != "NF4":
@@ -281,7 +389,7 @@ def load_text_encoder(device="cuda"):
             for m in model.modules():
                 if isinstance(m, Linear4bit):
                     m.compute_dtype = torch.float32
-        return model
+        return _prepare_ming_vram(model, device)
     if mode == "NF4":
         from transformers import BitsAndBytesConfig
         kw["quantization_config"] = BitsAndBytesConfig(
@@ -294,7 +402,8 @@ def load_text_encoder(device="cuda"):
         )
         kw["device_map"] = {"": "cuda:0" if device.startswith("cuda") else "cpu"}
         try:
-            return BailingMM2NativeForConditionalGeneration.from_pretrained(MODEL_ID, **kw)
+            model = BailingMM2NativeForConditionalGeneration.from_pretrained(MODEL_ID, **kw)
+            return _prepare_ming_vram(model, device)
         except Exception as exc:
             # El 4 bits en CPU no siempre está disponible; para la preview durante el
             # entrenamiento se cae a BF16 exacto (cabe en RAM, es más lento).
@@ -305,8 +414,14 @@ def load_text_encoder(device="cuda"):
 
     # En GPU el reparto automático usa el espacio libre; en CPU nunca debe tocar la GPU
     # (el prompt manual se codifica mientras el entrenamiento ocupa la VRAM).
-    kw["device_map"] = "auto" if device.startswith("cuda") else {"": "cpu"}
-    return BailingMM2NativeForConditionalGeneration.from_pretrained(MODEL_ID, **kw)
+    if device.startswith("cuda"):
+        free_bytes, _ = gpu_stats.mem_get_info()
+        kw["device_map"] = "auto"
+        kw["max_memory"] = {0: max(free_bytes - int(2.5 * 1024**3), 0), "cpu": "512GiB"}
+    else:
+        kw["device_map"] = {"": "cpu"}
+    model = BailingMM2NativeForConditionalGeneration.from_pretrained(MODEL_ID, **kw)
+    return _prepare_ming_vram(model, device)
 
 
 def encode_prompt(model, processor, prompt, image=None):
@@ -327,7 +442,19 @@ def encode_prompt(model, processor, prompt, image=None):
         videos=video_inputs,
         return_tensors="pt",
     )
-    device = next(model.parameters()).device
+    lm = getattr(model, "model", model)
+    device = next((p.device for p in lm.parameters() if p.device.type == "cuda"), None)
+    if device is None:
+        for mod in (lm, getattr(lm, "model", None)):
+            hook = getattr(mod, "_hf_hook", None)
+            exec_dev = getattr(hook, "execution_device", None) if hook is not None else None
+            if exec_dev is not None:
+                cand = torch.device(exec_dev)
+                if cand.type == "cuda":
+                    device = cand
+                    break
+    if device is None:
+        device = next((p.device for p in lm.parameters() if not p.is_meta), torch.device("cpu"))
     inputs = inputs.to(device)
     for key, value in inputs.items():
         if isinstance(value, torch.Tensor) and torch.is_floating_point(value):
