@@ -8,6 +8,11 @@
 
 What was added, newest first. Each entry links to its commit.
 
+**2026-11-30**
+
+- **Ming-Image Pre-Cache with less VRAM** — the MLLM no longer computes the vocabulary logits it never uses, and its token table stays in RAM: it takes 10.4 GB instead of 11.6 GB on the GPU and the peak drops by 1.4–2 GB, with the same cache bit for bit. On a 16 GB card it is also faster (76 s instead of 118 s for 14 images). By [@Synergyart](https://github.com/Synergyart) ([details](#ming-image--image-and-edit-loras-for-transparent-designs)) [`d47bbab`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/d47bbab) ([#94](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/94))
+- **PyTorch memory setting for everything the GUI launches** (NVIDIA only): captions, Pre-Cache and training start with `expandable_segments` and a cache threshold of 80 %. Measured with the 8 GB profiles: the same blocks in VRAM, similar VRAM and equal or faster steps (LTX 2.5 15 % faster, Krea 2 up to 10 %, FLUX.1 and Klein 9B about 4 %). AMD stays as it was, and your own `PYTORCH_CUDA_ALLOC_CONF` is respected. Idea by [@Synergyart](https://github.com/Synergyart) [`482cc56`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/482cc56) ([#94](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/94))
+
 **2026-11-27**
 
 - **Krea 2: FP32 LoRA, balanced buckets and Timestep Sampling** — the LoRA now trains in FP32 while the model computes in BF16/FP16 (in BF16 many small updates of the LoRA were rounded away), with about 0.4 GB more VRAM and 5% slower steps; the file is still exported in BF16. Every image is used once per epoch instead of picking a resolution bucket at random each step. A new **Timestep Sampling** selector (`krea2_shift` by default, as before, plus `logit_normal`, `sigmoid` and `style`) can change while training. By [@Synergyart](https://github.com/Synergyart) ([details](#krea-2--image-loras-for-krea-2-raw-and-turbo)) [`6664668`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/6664668) [`2d5fccd`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/2d5fccd) ([#93](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/93))
@@ -893,6 +898,7 @@ Copying the blocks from RAM costs little on a x16 slot (2.2 against 1.8 s/step a
 - **Captioner:** the shared Qwen3-VL-8B-Instruct NF4, with **Normal** (the JSON caption) and **Edit** (one instruction per pair) modes. When the image really has an alpha channel it is told so, so it does not invent a background behind a transparent design.
 - **Previews:** 12 steps / CFG 1.0, the official pipeline's `pos + cfg·(pos−neg)`, and up to **4 reference images** for the edit preview (`<image1>`, `<image2>`, …).
 - **Live settings:** the changes saved with *Save JSON* while the training runs are applied on the next step, and the console says what changed.
+- **Pre-Cache in 16 GB:** the MLLM skips the vocabulary logits it does not need and keeps its token table (157,184 × 2,048) in RAM, so it takes 10.4 GB of VRAM instead of 11.6 GB. On smaller cards the connector waits in RAM and comes to the GPU only for each prompt.
 
 - **From 8 GB of VRAM:** **VRAM Profile**, **Resident Blocks**, **Block Swap Storage** and **RAM Limit**, as in [FLUX.2 Klein 9B](#flux2-klein-9b--image-and-edit-loras): the blocks that do not fit wait in RAM or on disk and come to the GPU just in time. Measured with the 8 GB profile at 1024² (rank 16): 5.2 s/step and 5.8 GB of peak VRAM, previews included, against 4.9 s/step with everything in VRAM.
 
