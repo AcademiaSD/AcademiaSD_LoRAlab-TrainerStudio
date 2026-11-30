@@ -37,6 +37,43 @@ ITEM_RE = re.compile(r"^\[(\d+)/(\d+)\]")
 ERROR_RE = re.compile(r"^\s*\[!\]|(?:ERROR|Error|Exception)")
 
 
+# Memoria de PyTorch para todo lo que lanza la GUI (captions, Pre-Cache y entrenamiento), solo en NVIDIA:
+# los segmentos ampliables evitan la fragmentación y el umbral devuelve la caché sin usar al pasar del 80 %
+# del tope. Medido en Windows (RTX 5080, perfiles de 8 GB): mismo plan de bloques, VRAM parecida y pasos
+# iguales o más rápidos (LTX 2.5 un 15 %). En AMD (ROCm) no se ha probado y se deja como estaba. Si el
+# usuario ya pone PYTORCH_CUDA_ALLOC_CONF o PYTORCH_ALLOC_CONF, se respeta. Idea de Synergyart (PR 94).
+# PyTorch memory settings for everything the GUI launches, NVIDIA only (untested on ROCm).
+ALLOC_CONF = "expandable_segments:True,garbage_collection_threshold:0.8"
+_ROCM = None
+
+
+def _torch_is_rocm():
+    """True con un PyTorch para ROCm. Lee torch/version.py sin importar torch (el servidor no lo carga)."""
+    global _ROCM
+    if _ROCM is None:
+        _ROCM = False
+        try:
+            import importlib.util
+            spec = importlib.util.find_spec("torch")
+            path = os.path.join(os.path.dirname(spec.origin), "version.py")
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("hip") and "=" in line:
+                        _ROCM = line.split("=", 1)[1].strip() not in ("None", "")
+                        break
+        except Exception:
+            pass
+    return _ROCM
+
+
+def child_env():
+    """Entorno del proceso hijo, con el ajuste de memoria de PyTorch en NVIDIA."""
+    env = os.environ.copy()
+    if "PYTORCH_CUDA_ALLOC_CONF" not in env and "PYTORCH_ALLOC_CONF" not in env and not _torch_is_rocm():
+        env["PYTORCH_CUDA_ALLOC_CONF"] = ALLOC_CONF
+    return env
+
+
 def _error_lines(lines):
     """Las (hasta seis) últimas líneas de error de las 120 finales de la consola: la cola las usa para
     decir con palabras por qué falló (job_queue.failure_reason)."""
@@ -98,6 +135,7 @@ class TrainerStream:
             self._proc = subprocess.Popen(
                 [sys.executable, "-u", str(script_path)],
                 cwd=str(self.base_dir),
+                env=child_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
