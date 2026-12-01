@@ -15,12 +15,36 @@ import gc
 import math
 import json
 import sys
+import weakref
+
+try:
+    from trainer_stream import ALLOC_CONF, _torch_is_rocm
+except Exception:
+    ALLOC_CONF = "expandable_segments:True,garbage_collection_threshold:0.8"
+
+    def _torch_is_rocm():
+        try:
+            import importlib.util
+            spec = importlib.util.find_spec("torch")
+            path = os.path.join(os.path.dirname(spec.origin), "version.py")
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("hip") and "=" in line:
+                        return line.split("=", 1)[1].strip() not in ("None", "")
+        except Exception:
+            pass
+        return False
+
+if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ and "PYTORCH_ALLOC_CONF" not in os.environ and not _torch_is_rocm():
+    os.environ["PYTORCH_CUDA_ALLOC_CONF"] = ALLOC_CONF
+
 import numpy as np
 import torch
 from PIL import Image
 from diffusers import AutoencoderKLWan
 from transformers import AutoTokenizer, UMT5EncoderModel
 import cache_names
+import gpu_stats
 from i18n import t
 import settings_limits
 import preview_prompts
@@ -96,7 +120,8 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 
 def free_vram():
     gc.collect()
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def bucket_size(w: int, h: int):
@@ -118,16 +143,134 @@ def with_trigger(prompt):
     return prompt
 
 
+def detach_umt5_embeddings(te):
+    shared = getattr(te, "shared", None)
+    encoder = getattr(te, "encoder", None)
+    enc_emb = getattr(encoder, "embed_tokens", None) if encoder is not None else None
+    if shared is None and enc_emb is None:
+        return None, None, None
+    if shared is not None:
+        if getattr(shared, "weight", None) is None or shared.weight.is_meta:
+            return None, None, None
+        te.shared = torch.nn.Identity()
+    if enc_emb is not None:
+        if getattr(enc_emb, "weight", None) is None or enc_emb.weight.is_meta:
+            if shared is not None:
+                te.shared = shared
+            return None, None, None
+        encoder.embed_tokens = torch.nn.Identity()
+    return encoder, shared, enc_emb
+
+
+def park_umt5_embed_in_ram(embed, host):
+    if embed is None:
+        return embed
+    if hasattr(embed, "_hf_hook"):
+        from accelerate.hooks import remove_hook_from_module
+        remove_hook_from_module(embed)
+    if getattr(embed, "weight", None) is None or embed.weight.is_meta:
+        return embed
+    if embed.weight.device.type != "cpu":
+        embed.to("cpu")
+    if getattr(embed, "_wan22_parked", False):
+        return embed
+    host_ref = weakref.ref(host)
+
+    def _ids_to_cpu(mod, args):
+        if mod.weight.device.type != "cpu":
+            return None
+        return tuple(a.to("cpu") if torch.is_tensor(a) else a for a in args)
+
+    def _out_to_device(mod, args, out):
+        owner = host_ref()
+        if mod.weight.device.type != "cpu" or owner is None:
+            return None
+        target = None
+        for param in owner.parameters():
+            if param is mod.weight or param.is_meta:
+                continue
+            if param.device.type == "cuda":
+                return out.to(param.device)
+            if target is None:
+                target = param.device
+        if target is not None:
+            return out.to(target)
+        return out
+
+    embed.register_forward_pre_hook(_ids_to_cpu)
+    embed.register_forward_hook(_out_to_device)
+    embed._wan22_parked = True
+    return embed
+
+
+def _reattach_and_park_umt5_embeddings(te, encoder, shared, enc_emb, unify=False):
+    if shared is not None and enc_emb is not None and (unify or shared is enc_emb or shared.weight is enc_emb.weight):
+        enc_emb = shared
+    if shared is not None:
+        te.shared = shared
+    if encoder is not None and enc_emb is not None:
+        encoder.embed_tokens = enc_emb
+    host = encoder if encoder is not None else te
+    if shared is not None:
+        park_umt5_embed_in_ram(shared, host)
+    if enc_emb is not None and enc_emb is not shared:
+        park_umt5_embed_in_ram(enc_emb, host)
+
+
+def move_keeping_umt5_embed_in_ram(te, device):
+    encoder, shared, enc_emb = detach_umt5_embeddings(te)
+    try:
+        te.to(device)
+    finally:
+        _reattach_and_park_umt5_embeddings(te, encoder, shared, enc_emb)
+        encoder = shared = enc_emb = None
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def load_text_encoder(device):
-    """UMT5-XXL en BF16 (~11 GB). Con menos de 14 GB de VRAM se cuantiza a NF4 al cargar (~3.5 GB)."""
     path = os.path.join(MODEL_ID, "text_encoder")
     kwargs = {"dtype": torch.bfloat16}
-    if device == "cuda" and torch.cuda.get_device_properties(0).total_memory < 14 * 1024 ** 3:
+    is_cuda = str(device).startswith("cuda")
+    use_nf4 = False
+    if is_cuda:
+        free_mem, total_mem = gpu_stats.mem_get_info()
+        use_nf4 = total_mem < 14 * 1024 ** 3 or free_mem < int(10.5 * 1024 ** 3)
+    if use_nf4:
+        from accelerate.hooks import remove_hook_from_module
         from transformers import BitsAndBytesConfig
         print("  " + t("Less than 14 GB of VRAM: text encoder quantized to NF4 on load"))
-        kwargs["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
-                                                           bnb_4bit_compute_dtype=torch.bfloat16)
-    te = UMT5EncoderModel.from_pretrained(path, device_map=device, **kwargs).eval()
+        dev = torch.device(device)
+        gpu_idx = dev.index if dev.index is not None else torch.cuda.current_device()
+        kwargs["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16,
+            llm_int8_enable_fp32_cpu_offload=True,
+        )
+        nf4_map = {
+            "shared": "cpu",
+            "encoder.embed_tokens": "cpu",
+            "encoder.block": gpu_idx,
+            "encoder.final_layer_norm": gpu_idx,
+            "encoder.dropout": gpu_idx,
+        }
+        te = UMT5EncoderModel.from_pretrained(path, device_map=nf4_map, **kwargs).eval()
+        remove_hook_from_module(te, recurse=True)
+        shared = getattr(te, "shared", None)
+        encoder = getattr(te, "encoder", None)
+        enc_emb = getattr(encoder, "embed_tokens", None) if encoder is not None else None
+        _reattach_and_park_umt5_embeddings(te, encoder, shared, enc_emb, unify=True)
+        shared = encoder = enc_emb = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    elif is_cuda:
+        te = UMT5EncoderModel.from_pretrained(path, low_cpu_mem_usage=True, **kwargs).eval()
+        move_keeping_umt5_embed_in_ram(te, device)
+    else:
+        te = UMT5EncoderModel.from_pretrained(path, device_map=device, **kwargs).eval()
     tok = AutoTokenizer.from_pretrained(os.path.join(MODEL_ID, "tokenizer"))
     return te, tok
 
