@@ -16,35 +16,12 @@ import math
 import json
 import sys
 import weakref
-
-try:
-    from trainer_stream import ALLOC_CONF, _torch_is_rocm
-except Exception:
-    ALLOC_CONF = "expandable_segments:True,garbage_collection_threshold:0.8"
-
-    def _torch_is_rocm():
-        try:
-            import importlib.util
-            spec = importlib.util.find_spec("torch")
-            path = os.path.join(os.path.dirname(spec.origin), "version.py")
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    if line.startswith("hip") and "=" in line:
-                        return line.split("=", 1)[1].strip() not in ("None", "")
-        except Exception:
-            pass
-        return False
-
-if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ and "PYTORCH_ALLOC_CONF" not in os.environ and not _torch_is_rocm():
-    os.environ["PYTORCH_CUDA_ALLOC_CONF"] = ALLOC_CONF
-
 import numpy as np
 import torch
 from PIL import Image
 from diffusers import AutoencoderKLWan
 from transformers import AutoTokenizer, UMT5EncoderModel
 import cache_names
-import gpu_stats
 from i18n import t
 import settings_limits
 import preview_prompts
@@ -120,8 +97,7 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 
 def free_vram():
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    torch.cuda.empty_cache()
 
 
 def bucket_size(w: int, h: int):
@@ -230,13 +206,14 @@ def move_keeping_umt5_embed_in_ram(te, device):
 
 
 def load_text_encoder(device):
+    """UMT5-XXL en BF16 (~8.8 GB en GPU). Con menos de 14 GB de VRAM se cuantiza a NF4 al cargar (~3.9 GB).
+    En los dos casos la tabla de embeddings (256K x 4096, ~1.96 GB) se queda en RAM: solo busca ids.
+    UMT5-XXL in BF16 (~8.8 GB on the GPU), NF4 below 14 GB of VRAM. Either way the token embedding
+    table stays in RAM and only its output goes to the GPU."""
     path = os.path.join(MODEL_ID, "text_encoder")
     kwargs = {"dtype": torch.bfloat16}
     is_cuda = str(device).startswith("cuda")
-    use_nf4 = False
-    if is_cuda:
-        free_mem, total_mem = gpu_stats.mem_get_info()
-        use_nf4 = total_mem < 14 * 1024 ** 3 or free_mem < int(10.5 * 1024 ** 3)
+    use_nf4 = is_cuda and torch.cuda.get_device_properties(0).total_memory < 14 * 1024 ** 3
     if use_nf4:
         from accelerate.hooks import remove_hook_from_module
         from transformers import BitsAndBytesConfig
