@@ -1002,6 +1002,9 @@ class BailingMoeV2Attention(nn.Module):
         value_states = repeat_kv(value_states, self.num_key_value_groups)
 
         attn_weights = torch.matmul(query_states / math.sqrt(self.head_dim), key_states.transpose(2, 3))
+        q_dtype = query_states.dtype
+        if not self.training:
+            del query_states, key_states
 
         if attn_weights.size() != (bsz, self.num_heads, q_len, kv_seq_len):
             raise ValueError(
@@ -1014,12 +1017,20 @@ class BailingMoeV2Attention(nn.Module):
                 raise ValueError(
                     f"Attention mask should be of size {(bsz, 1, q_len, kv_seq_len)}, but is {attention_mask.size()}"
                 )
-            attn_weights = attn_weights + attention_mask
+            if not self.training and attention_mask.dtype == attn_weights.dtype:
+                attn_weights.add_(attention_mask)
+            else:
+                attn_weights = attn_weights + attention_mask
 
         # upcast attention to fp32
-        attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query_states.dtype)
+        attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(q_dtype)
         attn_weights = nn.functional.dropout(attn_weights, p=self.attention_dropout, training=self.training)
         attn_output = torch.matmul(attn_weights, value_states)
+        if not self.training:
+            del value_states
+            if not output_attentions:
+                del attn_weights
+                attn_weights = None
 
         if attn_output.size() != (bsz, self.num_heads, q_len, self.head_dim):
             raise ValueError(
@@ -1035,9 +1046,6 @@ class BailingMoeV2Attention(nn.Module):
 
         if not output_attentions:
             attn_weights = None
-        
-        if not self.training:
-            del query_states, key_states, value_states
 
         return attn_output, attn_weights, past_key_value
 
@@ -1740,14 +1748,17 @@ class BailingMoeV2Model(BailingMoeV2PreTrainedModel):
         position_embeddings = self.rotary_emb(hidden_states, position_ids)
 
         # decoder layers
+        keep_hidden_states_layers = kwargs.pop("keep_hidden_states_layers", None)
         all_hidden_states = () if output_hidden_states else None
         all_self_attns = () if output_attentions else None
         all_router_logits = () if output_router_logits else None
         next_decoder_cache = None
 
-        for decoder_layer in self.layers:
+        for layer_idx, decoder_layer in enumerate(self.layers):
             if output_hidden_states:
-                all_hidden_states += (hidden_states,)
+                all_hidden_states += (
+                    hidden_states if keep_hidden_states_layers is None or layer_idx in keep_hidden_states_layers else None,
+                )
 
             if self.gradient_checkpointing and self.training:
                 layer_outputs = self._gradient_checkpointing_func(
@@ -1791,7 +1802,10 @@ class BailingMoeV2Model(BailingMoeV2PreTrainedModel):
 
         # add hidden states from the last decoder layer
         if output_hidden_states:
-            all_hidden_states += (hidden_states,)
+            last_idx = len(self.layers)
+            all_hidden_states += (
+                hidden_states if keep_hidden_states_layers is None or last_idx in keep_hidden_states_layers else None,
+            )
 
         next_cache = None
         if use_cache:

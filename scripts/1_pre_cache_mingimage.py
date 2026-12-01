@@ -19,10 +19,8 @@ import math
 import json
 import warnings
 import sys
+import contextlib
 import weakref
-
-if "PYTORCH_ALLOC_CONF" not in os.environ:
-    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True,garbage_collection_threshold:0.8")
 
 import torch
 import torchvision.transforms.functional as F_vision
@@ -320,6 +318,31 @@ def park_word_embeddings(embed, host):
     return embed
 
 
+def _park_module_cpu(mod):
+    if mod is None:
+        return
+    if any(p.is_meta for p in mod.parameters()):
+        return
+    if any(hasattr(m, "_hf_hook") for m in mod.modules()):
+        return
+    mod.to("cpu")
+
+
+@contextlib.contextmanager
+def _without_allocator_warmup():
+    # transformers v5 warmup reserves one large-pool block while NF4 MoE weights use small_pool.
+    import transformers.modeling_utils as _mu
+    orig = getattr(_mu, "caching_allocator_warmup", None)
+    if orig is None:
+        yield
+        return
+    _mu.caching_allocator_warmup = lambda *args, **kwargs: None
+    try:
+        yield
+    finally:
+        _mu.caching_allocator_warmup = orig
+
+
 def _prepare_ming_vram(model, device):
     if not str(device).startswith("cuda"):
         return model
@@ -337,6 +360,9 @@ def _prepare_ming_vram(model, device):
             inner.word_embeddings = emb
             park_word_embeddings(emb, inner)
     inner = emb = lm = None
+    if LORA_TYPE != "edit":
+        _park_module_cpu(getattr(model, "vision", None))
+        _park_module_cpu(getattr(model, "linear_proj", None))
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -357,10 +383,19 @@ def _prepare_ming_vram(model, device):
         else:
             connector.to("cpu")
             model._stage_connector = True
+            _park_module_cpu(getattr(model, "vision", None))
+            _park_module_cpu(getattr(model, "linear_proj", None))
     connector = None
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     return model
+
+
+def _load_mllm(device, kw):
+    if str(device).startswith("cuda"):
+        with _without_allocator_warmup():
+            return BailingMM2NativeForConditionalGeneration.from_pretrained(MODEL_ID, **kw)
+    return BailingMM2NativeForConditionalGeneration.from_pretrained(MODEL_ID, **kw)
 
 
 def load_text_encoder(device="cuda"):
@@ -383,7 +418,7 @@ def load_text_encoder(device="cuda"):
             # de la GPU). No sale idéntico al de la GPU (cos ~0,94: el MoE elige otros expertos con
             # cualquier cambio de precisión), pero solo se usa para las previews en caliente.
             kw["dtype"] = torch.float32
-        model = BailingMM2NativeForConditionalGeneration.from_pretrained(MODEL_ID, **kw)
+        model = _load_mllm(device, kw)
         if not device.startswith("cuda"):
             from bitsandbytes.nn import Linear4bit
             for m in model.modules():
@@ -402,7 +437,7 @@ def load_text_encoder(device="cuda"):
         )
         kw["device_map"] = {"": "cuda:0" if device.startswith("cuda") else "cpu"}
         try:
-            model = BailingMM2NativeForConditionalGeneration.from_pretrained(MODEL_ID, **kw)
+            model = _load_mllm(device, kw)
             return _prepare_ming_vram(model, device)
         except Exception as exc:
             # El 4 bits en CPU no siempre está disponible; para la preview durante el
@@ -420,7 +455,7 @@ def load_text_encoder(device="cuda"):
         kw["max_memory"] = {0: max(free_bytes - int(2.5 * 1024**3), 0), "cpu": "512GiB"}
     else:
         kw["device_map"] = {"": "cpu"}
-    model = BailingMM2NativeForConditionalGeneration.from_pretrained(MODEL_ID, **kw)
+    model = _load_mllm(device, kw)
     return _prepare_ming_vram(model, device)
 
 
@@ -689,9 +724,9 @@ def encode_preview_prompts(cache_dir, device, items, images_arg=None):
 
     # La caché dice si el LoRA es de edición (los _ctrl.pt de las muestras), no los ajustes.
     edit = any(f.endswith("_ctrl.pt") and not cache_names.is_reserved(f) for f in os.listdir(cache_dir))
+    LORA_TYPE = "edit" if edit else "normal"
     image = None
     if edit:
-        LORA_TYPE = "edit"
         src = preview_edit_source(find_samples()[0], image_path)
         with Image.open(src) as im:
             bucket = bucket_size(*im.size)
