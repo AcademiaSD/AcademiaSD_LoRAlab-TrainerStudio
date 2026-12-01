@@ -1,4 +1,11 @@
-# AcademiaSD LoRAlab Trainer Studio
+<h1 align="center">AcademiaSD LoRAlab Trainer Studio</h1>
+
+<p align="center">
+  <sub><b>LoRA trainer for</b><br>
+  <b>Image:</b> Qwen-Image 2.1 · Qwen-Image 2512 / Edit 2511 · Krea 2 · Z-Image · FLUX.1 Dev · FLUX.2 Klein 9B · FLUX.3 Image Klein · Fibo 2.0 · Ideogram 4 · MOSS-Image · ERNIE-Image · Ming-Image · Boogu Image Edit 0.1 · MiniMax-H3 Image · Anima · Anima 2.9B · SDXL<br>
+  <b>Video:</b> LTX 2.5 · LTX-2.3 · Wan 2.2 T2V-A14B · MiniMax-H3<br>
+  <b>Music:</b> YuE2-3B</sub>
+</p>
 
 <p align="center">
   <img src="assets/launcher_LoRAlab.jpg" alt="AcademiaSD LoRAlab Trainer Studio" width="900">
