@@ -11,6 +11,7 @@ What was added, newest first. Each entry links to its commit.
 **2026-12-01**
 
 - **Wan 2.2 Pre-Cache with less VRAM** — the token table of the UMT5-XXL text encoder (~2 GB) stays in RAM: the encoder takes 8.6 GB instead of 10.6 GB on the GPU (3.8 GB instead of 5.7 GB in NF4, below 14 GB of VRAM), and the Pre-Cache peak drops from 11.7 to 9.6 GB, with the same cache bit for bit. By [@Synergyart](https://github.com/Synergyart) ([details](#wan-22-t2v-a14b--video-and-image-loras-high--low-noise)) [`c30f21d`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/c30f21d) [`e6ec082`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/e6ec082) ([#95](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/95))
+- **Ming-Image Pre-Cache without the 17 GB spike** — loading the MLLM reserved 17.1 GB for a moment, more than a 16 GB card has: it now peaks at 11.0 GB for image LoRAs and 12.3 GB for edit LoRAs, and image LoRAs also go faster (74 s instead of 93 s for 14 images), with the same cache bit for bit. The vision encoder waits in RAM when it is not needed. By [@Synergyart](https://github.com/Synergyart) ([details](#ming-image--image-and-edit-loras-for-transparent-designs)) [`5bd9acc`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/5bd9acc) ([#96](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/96))
 
 **2026-11-30**
 
@@ -902,7 +903,7 @@ Copying the blocks from RAM costs little on a x16 slot (2.2 against 1.8 s/step a
 - **Captioner:** the shared Qwen3-VL-8B-Instruct NF4, with **Normal** (the JSON caption) and **Edit** (one instruction per pair) modes. When the image really has an alpha channel it is told so, so it does not invent a background behind a transparent design.
 - **Previews:** 12 steps / CFG 1.0, the official pipeline's `pos + cfg·(pos−neg)`, and up to **4 reference images** for the edit preview (`<image1>`, `<image2>`, …).
 - **Live settings:** the changes saved with *Save JSON* while the training runs are applied on the next step, and the console says what changed.
-- **Pre-Cache in 16 GB:** the MLLM skips the vocabulary logits it does not need and keeps its token table (157,184 × 2,048) in RAM, so it takes 10.4 GB of VRAM instead of 11.6 GB. On smaller cards the connector waits in RAM and comes to the GPU only for each prompt.
+- **Pre-Cache in 16 GB:** the MLLM skips the vocabulary logits it does not need and keeps its token table (157,184 × 2,048) in RAM, so it takes 10.4 GB of VRAM instead of 11.6 GB. Loading it peaks at 11.0 GB (12.3 GB for edit LoRAs), and the vision encoder stays in RAM for image LoRAs. On smaller cards the connector waits in RAM and comes to the GPU only for each prompt.
 
 - **From 8 GB of VRAM:** **VRAM Profile**, **Resident Blocks**, **Block Swap Storage** and **RAM Limit**, as in [FLUX.2 Klein 9B](#flux2-klein-9b--image-and-edit-loras): the blocks that do not fit wait in RAM or on disk and come to the GPU just in time. Measured with the 8 GB profile at 1024² (rank 16): 5.2 s/step and 5.8 GB of peak VRAM, previews included, against 4.9 s/step with everything in VRAM.
 
