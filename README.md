@@ -8,6 +8,10 @@
 
 What was added, newest first. Each entry links to its commit.
 
+**2026-12-01**
+
+- **Wan 2.2 Pre-Cache with less VRAM** — the token table of the UMT5-XXL text encoder (~2 GB) stays in RAM: the encoder takes 8.6 GB instead of 10.6 GB on the GPU (3.8 GB instead of 5.7 GB in NF4, below 14 GB of VRAM), and the Pre-Cache peak drops from 11.7 to 9.6 GB, with the same cache bit for bit. By [@Synergyart](https://github.com/Synergyart) ([details](#wan-22-t2v-a14b--video-and-image-loras-high--low-noise)) [`c30f21d`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/c30f21d) [`e6ec082`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/e6ec082) ([#95](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/95))
+
 **2026-11-30**
 
 - **Ming-Image Pre-Cache with less VRAM** — the MLLM no longer computes the vocabulary logits it never uses, and its token table stays in RAM: it takes 10.4 GB instead of 11.6 GB on the GPU and the peak drops by 1.4–2 GB, with the same cache bit for bit. On a 16 GB card it is also faster (76 s instead of 118 s for 14 images). By [@Synergyart](https://github.com/Synergyart) ([details](#ming-image--image-and-edit-loras-for-transparent-designs)) [`d47bbab`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/d47bbab) ([#94](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/94))
@@ -1079,6 +1083,7 @@ Each expert exports its own LoRA, named `_high_noise` / `_low_noise`. In ComfyUI
 - **Datasets:** images, video clips (`.mp4`, `.mov`, `.mkv`, `.webm`, `.avi`) or a mix, each with its `.txt`. Clips are read at **16 fps** from their start, up to *Max Frames* (4k+1: 17, 33, 49, 81…); a shorter clip uses all it has.
 - **Model:** the first run downloads each expert it needs already in NF4 (~7.6 GB) from `AcademiaSD/Wan22-T2V-A14B-NF4-for-LoRA-Training`. If that repo does not have it, it downloads the original **one shard at a time** (57 GB in FP32), converts it to NF4 and deletes the shard; if it stops, it continues from the next shard. The other expert is only downloaded when you train it.
 - **Captioner:** Qwen3-VL-8B NF4 (shared with the other trainers), with one prompt for images and another for clips. Of each clip it sees only the part that is trained.
+- **Pre-Cache:** the UMT5-XXL text encoder goes in BF16 (8.6 GB on the GPU; its 2 GB token table stays in RAM) and in NF4 below 14 GB of VRAM (3.8 GB). The VAE comes after it, never at the same time.
 - **Activation Offload** (on by default) keeps the activations in RAM, and the checkpoint works in half blocks.
 - **From 8 GB of VRAM:** **VRAM Profile**, **Resident Blocks**, **Block Swap Storage** and **RAM Limit**, as in [FLUX.2 Klein 9B](#flux2-klein-9b--image-and-edit-loras): the blocks that do not fit wait in RAM or on disk and come to the GPU just in time. Each expert has its own blocks in RAM or on disk: switching experts no longer moves a whole 14B model, so with both experts it is also faster than before (rank 16, images at 512², 8 GB profile: 3.0 s/step and 5.2 GB, against 7.0 s/step and 10.4 GB before).
 - **Previews:** an image (1 frame) or an `.mp4`, generated with both experts like ComfyUI when the other one is converted. *Turbo LoRA* (on by default) uses Kijai's lightx2v distill LoRA: 12 steps at CFG 1, high noise for the first 4 and low noise for the rest, about 2 minutes for a 17-frame clip instead of 9. Previews are off until you set *Preview Every*.
