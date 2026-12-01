@@ -64,11 +64,23 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
 
 
     def extract_image_feature(self, pixel_values, grid_thw):
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-            image_embeds = self.vision(pixel_values, grid_thw=grid_thw)
-        image_embeds = self.linear_proj(image_embeds)
-        image_embeds = F.normalize(image_embeds, dim=-1)
-        return image_embeds
+        vision_param = next(self.vision.parameters(), None)
+        vision_dev = vision_param.device if vision_param is not None else pixel_values.device
+        stage = vision_dev.type == "cpu" and pixel_values.device.type == "cuda"
+        if stage:
+            self.vision.to(pixel_values.device)
+            self.linear_proj.to(pixel_values.device)
+        try:
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                image_embeds = self.vision(pixel_values, grid_thw=grid_thw)
+            image_embeds = self.linear_proj(image_embeds)
+            image_embeds = F.normalize(image_embeds, dim=-1)
+            return image_embeds
+        finally:
+            if stage:
+                self.vision.to("cpu")
+                self.linear_proj.to("cpu")
+                torch.cuda.empty_cache()
 
 
     @torch.no_grad()
@@ -672,6 +684,7 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
             self.config.llm_config.image_patch_token,
         )
         
+        outputs = None
         if llm_hidden_states is None:
             image_grid_thw, image_embeds = self.appand_learnable_tokens(
                 input_ids,
@@ -702,6 +715,13 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
                 #     embed()
                 # torch.distributed.barrier()
 
+                num_layers = len(self.model.model.layers)
+                keep_layers = {num_layers}
+                if self.use_vlm_directvlm_condition and self.selected_hidden_states_layers is not None:
+                    keep_layers.update(
+                        i if i >= 0 else num_layers + 1 + i for i in self.selected_hidden_states_layers
+                    )
+
                 outputs = self.model.forward(
                     input_ids=input_ids,
                     attention_mask=attention_mask,
@@ -713,9 +733,11 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
                     image_mask=image_mask,
                     audio_mask=None,
                     output_hidden_states=True,
+                    keep_hidden_states_layers=keep_layers,
                     num_logits_to_keep=None,
                 )
                 hidden_states = outputs.hidden_states[-1]
+                del words_embeddings
         else:
             hidden_states = llm_hidden_states
 
@@ -740,6 +762,7 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
             directvlm_hidden_states = self.proj_directvlm(
                 directvlm_hidden_states.to(next(self.proj_directvlm.parameters()).device)
             )
+        outputs = None
 
         scale_embeds = None
         if self.use_learnable_token_condition:
@@ -756,12 +779,16 @@ class BailingMM2NativeForConditionalGeneration(PreTrainedModel):
                 ][-1]
                 
                 scale_hidden = hidden_states_gen[:, scale_start_idx : scale_end_idx, :]
-                scale_embeds = self.proj_in(scale_hidden.to(self.proj_in.weight.device))
+                scale_embeds = self.proj_in(
+                    scale_hidden.to(device=self.proj_in.weight.device, dtype=self.proj_in.weight.dtype)
+                )
+                del hidden_states, hidden_states_gen, gen_mask, scale_hidden
                 seq_shape = scale_embeds.shape
                 connector_param = next(self.connector.parameters(), None)
                 connector_dev = connector_param.device if connector_param is not None else scale_embeds.device
                 stage = (getattr(self, "_stage_connector", False) or connector_dev.type == "cpu") and scale_embeds.device.type == "cuda"
                 if stage and connector_dev != scale_embeds.device:
+                    torch.cuda.empty_cache()
                     self.connector.to(scale_embeds.device)
                 try:
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16):
