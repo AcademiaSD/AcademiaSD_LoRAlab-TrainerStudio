@@ -1559,27 +1559,14 @@ class LTXVaeHolder:
             use_fp32 = globals().get("PREVIEW_VAE_FP32", True)
             dtype = torch.float32 if use_fp32 else (torch.bfloat16 if PRECISION == "bf16" else torch.float32)
 
-            pipe = DiffusionPipeline.from_pretrained(
-                MODEL_ID,
-                transformer=None,
-                text_encoder=None,
-                audio_vae=None,
-                tokenizer=None,
-                processor=None,
-                vocoder=None,
+            from diffusers import AutoencoderKLLTX2Video
+            cls.vae = AutoencoderKLLTX2Video.from_pretrained(
+                os.path.join(MODEL_ID, "vae"),
                 torch_dtype=dtype,
                 low_cpu_mem_usage=True,
             )
-
-            cls.vae = pipe.vae
-
-            if cls.vae is None:
-                raise RuntimeError(t("Could not get pipe.vae for the preview."))
-
             cls.vae.requires_grad_(False)
             cls.vae.eval()
-
-            del pipe
             gc.collect()
 
         return cls.vae
@@ -1771,6 +1758,27 @@ def predict_velocity_cfg(
     return guided_v, guided_a
 
 
+def _vae_decode_safe(vae, latent):
+    while True:
+        oom = False
+        try:
+            with torch.no_grad():
+                return vae.decode(latent.to(next(vae.parameters()).dtype), return_dict=False)[0]
+        except torch.OutOfMemoryError:
+            oom = True
+        if oom:
+            gc.collect()
+            torch.cuda.empty_cache()
+            if next(vae.parameters()).dtype != torch.bfloat16:
+                print("  [Preview] " + t("The VAE does not fit in VRAM in FP32: decoding in BF16."))
+                vae.to(torch.bfloat16)
+            elif not getattr(vae, "use_tiling", False):
+                print("  [Preview] " + t("The VAE does not fit in VRAM in BF16 either: decoding in tiles."))
+                vae.enable_tiling()
+            else:
+                raise torch.OutOfMemoryError(t("The VAE does not fit in VRAM even in tiles."))
+
+
 def decode_preview_latent(vae, latent, frame_index=-1):
     dtype = next(vae.parameters()).dtype
     latent = latent.detach().to("cuda", dtype=dtype)
@@ -1795,8 +1803,7 @@ def decode_preview_latent(vae, latent, frame_index=-1):
         else:
             latent = latent * latents_std + latents_mean
 
-    with torch.no_grad():
-        decoded = vae.decode(latent, return_dict=False)[0]
+    decoded = _vae_decode_safe(vae, latent)
 
     if decoded.ndim == 5:
         f = decoded.shape[2]
@@ -2450,7 +2457,12 @@ def run_preview_diagnostic(
                 if applied_local:
                     restore_preview_lora_scale(model)
 
-        vae = LTXVaeHolder.get().to("cuda")
+        def _vae_on_gpu():
+            sw = block_swap.ACTIVE_SWAP
+            need_gb = torch.cuda.memory_allocated() / (1024 ** 3) + 4.5
+            if sw is not None and (sw.swapping or need_gb > VRAM_USABLE_GB):
+                sw.offload_resident()
+            return LTXVaeHolder.get().to("cuda")
 
         if PREVIEW_COMPARE_BASE:
             print("  -> " + t("Generating BASE preview (LoRA scale 0.0)"))
@@ -2462,6 +2474,7 @@ def run_preview_diagnostic(
             if latents_base is None or latents_lora is None:
                 return
 
+            vae = _vae_on_gpu()
             with torch.no_grad():
                 img_base = decode_preview_latent(
                     vae,
@@ -2486,7 +2499,8 @@ def run_preview_diagnostic(
 
             print("  -> " + t("Compare preview saved: {path}", path=out_path))
 
-            free_vram(latents_base, latents_lora, img_base, img_lora, img)
+            del latents_base, latents_lora, img_base, img_lora, img
+            free_vram()
 
         else:
             latents = _run_mode(PREVIEW_LORA_SCALE)
@@ -2494,6 +2508,7 @@ def run_preview_diagnostic(
             if latents is None:
                 return
 
+            vae = _vae_on_gpu()
             with torch.no_grad():
                 img = decode_preview_latent(
                     vae,
@@ -2509,7 +2524,8 @@ def run_preview_diagnostic(
 
             print("  -> " + t("Preview saved to: {path}", path=out_path))
 
-            free_vram(latents, img)
+            del latents, img
+            free_vram()
 
     except Exception as e:
         print("  [!] " + t("Preview diagnostic failed: {error}", error=e))
@@ -2521,6 +2537,9 @@ def run_preview_diagnostic(
                 vae.to("cpu")
             except Exception:
                 pass
+        if block_swap.ACTIVE_SWAP is not None:
+            free_vram()
+            block_swap.ACTIVE_SWAP.restore_resident()
 
         if was_training:
             model.train()
@@ -2534,6 +2553,7 @@ def run_preview_diagnostic(
 CURRENT_CONFIG = None
 CURRENT_TRANSFORMER = None
 CURRENT_AUDIO_CHANNELS = None
+VRAM_USABLE_GB = 1e9
 
 
 # ===========================================================================
@@ -2543,6 +2563,7 @@ def train_ltx23():
     global CURRENT_CONFIG
     global CURRENT_TRANSFORMER
     global CURRENT_AUDIO_CHANNELS
+    global VRAM_USABLE_GB
     global ACTIVATION_OFFLOAD_ACTIVE
     global LORA_RANK, LORA_ALPHA, USE_RSLORA, USE_LORAPLUS, LORAPLUS_RATIO, USE_DORA  # al reanudar se toman del checkpoint
 
@@ -2633,6 +2654,7 @@ def train_ltx23():
     t0 = time.time()
 
     card_gb, usable_gb = block_swap.apply_vram_profile(SWAP_CFG.vram_profile, log=print, t=t)
+    VRAM_USABLE_GB = usable_gb
     # Los bloques quedan mapeados a sus ficheros: block_swap.setup sube después los que caben.
     transformer, nq, nu = block_swap.load_index_nf4(LTX2VideoTransformer3DModel, MODEL_ID, ("transformer_blocks.",),
                                                     "cuda", COMPUTE_DTYPE)
@@ -3170,17 +3192,15 @@ def train_ltx23():
                     ready = [random.choice(ready)]
                 for index, (key, text) in enumerate(ready or [(None, "")]):
                     PREVIEW_NOW.update(index=index, prompt=text)
-                    # Con block swap, los bloques residentes se aparcan mientras dura la preview (deja sitio al VAE).
-                    with block_swap.preview_room():
-                        run_preview_diagnostic(
-                            model,
-                            scheduler,
-                            entries,
-                            special_texts,
-                            step,
-                            AUDIO_CHANNELS,
-                            custom_key=key,
-                        )
+                    run_preview_diagnostic(
+                        model,
+                        scheduler,
+                        entries,
+                        special_texts,
+                        step,
+                        AUDIO_CHANNELS,
+                        custom_key=key,
+                    )
 
     except KeyboardInterrupt:
         save_checkpoint_now(last_step_executed)
