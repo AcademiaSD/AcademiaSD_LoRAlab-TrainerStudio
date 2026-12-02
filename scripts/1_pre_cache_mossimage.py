@@ -28,11 +28,12 @@ import os
 import gc
 import math
 import json
+import weakref
 import torch
 import torchvision.transforms.functional as F_vision
 from PIL import Image
 from diffusers import AutoencoderKLFlux2
-from transformers import AutoModel, AutoTokenizer
+from transformers import AutoConfig, AutoModel, AutoTokenizer
 import logging
 import sys
 import cache_names
@@ -299,22 +300,145 @@ def with_trigger(prompt):
     return prompt
 
 
-def load_text_encoder(device):
-    # BF16_offload: las capas que no caben en la VRAM libre se quedan en RAM y se ejecutan desde allí.
-    # INT8 y NF4 llevan su quantization_config en config.json y se cargan enteros en la GPU, igual
-    # que BF16. En CPU también funciona, mucho más lento.
+def _module_bytes(mod):
+    return (sum(p.numel() * p.element_size() for p in mod.parameters())
+            + sum(b.numel() * b.element_size() for b in mod.buffers()))
+
+
+def _bf16_device_map(path, gpu_budget, use_vision):
+    from accelerate import init_empty_weights
+    cfg = AutoConfig.from_pretrained(path)
+    with init_empty_weights():
+        empty = AutoModel.from_config(cfg, dtype=torch.bfloat16)
+    vis_bytes = _module_bytes(empty.visual) * 2 if use_vision else 0
+    layer_sizes = [_module_bytes(layer) for layer in empty.language_model.layers]
+    del empty
+
+    dmap = {"language_model.embed_tokens": "cpu"}
+    if vis_bytes + sum(layer_sizes) <= gpu_budget:
+        dmap["visual"] = 0 if use_vision else "cpu"
+        for i in range(len(layer_sizes)):
+            dmap[f"language_model.layers.{i}"] = 0
+        dmap["language_model.norm"] = 0
+        dmap["language_model.rotary_emb"] = 0
+        return dmap, False
+
+    # Keep one layer of staging room inside gpu_budget so OFFLOAD_RESERVE_BYTES stays for activations.
+    staging = max(layer_sizes) if layer_sizes else 0
+    budget = max(gpu_budget - staging, 0)
+    used = 0
+    if use_vision and vis_bytes <= budget:
+        dmap["visual"] = 0
+        used += vis_bytes
+    else:
+        dmap["visual"] = "cpu"
+    n_gpu = 0
+    for i, sz in enumerate(layer_sizes):
+        if used + sz <= budget:
+            dmap[f"language_model.layers.{i}"] = 0
+            used += sz
+            n_gpu += 1
+        else:
+            dmap[f"language_model.layers.{i}"] = "cpu"
+    tail_dev = 0 if (n_gpu > 0 or dmap["visual"] == 0) else "cpu"
+    dmap["language_model.norm"] = tail_dev
+    dmap["language_model.rotary_emb"] = tail_dev
+    return dmap, True
+
+
+def _park_moss_embed_in_ram(te):
+    lm = getattr(te, "language_model", te)
+    emb = getattr(lm, "embed_tokens", None)
+    if emb is None:
+        return
+    hook = getattr(emb, "_hf_hook", None)
+    if hook is not None:
+        from accelerate.hooks import remove_hook_from_module
+        w = hook.weights_map.get("weight", None) if hook.offload and hook.weights_map else None
+        remove_hook_from_module(emb, recurse=True)
+        if getattr(emb, "weight", None) is not None and emb.weight.is_meta and w is not None:
+            emb.weight = torch.nn.Parameter(w.to("cpu"), requires_grad=False)
+        hook = w = None
+    if getattr(emb, "weight", None) is None or emb.weight.is_meta:
+        return
+    if emb.weight.device.type != "cpu":
+        emb.to("cpu")
+    if getattr(emb, "_moss_parked", False):
+        return
+    host_ref = weakref.ref(lm)
+
+    def _ids_to_cpu(mod, args):
+        if mod.weight.device.type != "cpu":
+            return None
+        return tuple(a.to("cpu") if torch.is_tensor(a) else a for a in args)
+
+    def _out_to_device(mod, args, out):
+        owner = host_ref()
+        if mod.weight.device.type != "cpu" or owner is None:
+            return None
+        for param in owner.parameters():
+            if param is not mod.weight and not param.is_meta:
+                return out.to(param.device)
+        for sub in owner.modules():
+            h = getattr(sub, "_hf_hook", None)
+            if h is not None and h.execution_device is not None:
+                return out.to(h.execution_device)
+        return out
+
+    emb.register_forward_pre_hook(_ids_to_cpu)
+    emb.register_forward_hook(_out_to_device)
+    emb._moss_parked = True
+    lm = emb = None
+
+
+def _ensure_visual_fp32(visual):
+    if next(visual.parameters()).dtype != torch.float32:
+        was_cuda = next(visual.parameters()).device.type == "cuda"
+        visual.float()
+        if was_cuda:
+            torch.cuda.empty_cache()
+
+
+def _park_unused_visual(te):
+    visual = getattr(te, "visual", None)
+    if visual is None or any(p.is_meta for p in visual.parameters()):
+        return
+    if any(hasattr(m, "_hf_hook") for m in visual.modules()):
+        return
+    visual.to("cpu")
+
+
+def load_text_encoder(device, use_vision=None):
+    # BF16 / BF16_offload: embed_tokens (1.9 GB) se queda en RAM (solo busca ids) y la torre de
+    # visión se queda en CPU si no hace falta; si falta VRAM, las capas sobrantes van a RAM.
+    # INT8 y NF4 llevan su quantization_config en config.json y se cargan enteros en la GPU,
+    # descargando embed_tokens (y visión si no se usa) a RAM tras cargar.
     path = os.path.join(MODEL_ID, TEXT_ENCODER_DIR)
     tokenizer = AutoTokenizer.from_pretrained(os.path.join(MODEL_ID, "tokenizer"))
     if device == "cpu":
         return AutoModel.from_pretrained(path, dtype=torch.bfloat16, device_map="cpu").eval(), tokenizer
-    if not TEXT_ENCODER_MODES[TEXT_ENCODER][1]:
-        return AutoModel.from_pretrained(path, dtype=torch.bfloat16, device_map={"": 0}).eval(), tokenizer
-    free_bytes, _ = gpu_stats.mem_get_info()
-    gpu_budget = max(free_bytes - OFFLOAD_RESERVE_BYTES, 0)
-    print(f"  {t('GPU budget'):<22}: {gpu_budget / 1024**3:.1f} GB ({t('rest in RAM')})")
-    te = AutoModel.from_pretrained(path, dtype=torch.bfloat16, device_map="auto",
-                                   max_memory={0: gpu_budget, "cpu": "512GiB"})
-    return te.eval(), tokenizer
+    if use_vision is None:
+        use_vision = LORA_TYPE == "edit" and EDIT_BASE in AI_TOOLKIT_BASES
+    if TEXT_ENCODER_MODES[TEXT_ENCODER][0] == "BF16":
+        free_bytes, _ = gpu_stats.mem_get_info()
+        gpu_budget = max(free_bytes - OFFLOAD_RESERVE_BYTES, 0)
+        device_map, offloaded = _bf16_device_map(path, gpu_budget, use_vision)
+        if TEXT_ENCODER_MODES[TEXT_ENCODER][1] or offloaded:
+            print(f"  {t('GPU budget'):<22}: {gpu_budget / 1024**3:.1f} GB ({t('rest in RAM')})")
+        te = AutoModel.from_pretrained(path, dtype=torch.bfloat16, device_map=device_map).eval()
+        _park_moss_embed_in_ram(te)
+        if use_vision:
+            _ensure_visual_fp32(te.visual)
+        torch.cuda.empty_cache()
+        return te, tokenizer
+    te = AutoModel.from_pretrained(path, dtype=torch.bfloat16, device_map={"": 0}).eval()
+    _park_moss_embed_in_ram(te)
+    if use_vision:
+        _ensure_visual_fp32(te.visual)
+    else:
+        _park_unused_visual(te)
+    torch.cuda.empty_cache()
+    return te, tokenizer
 
 
 def vision_patches(img):
@@ -356,8 +480,7 @@ def encode_text(te, tokenizer, prompt, device, images=()):
     # visión de cada una delante de la instrucción, con la misma plantilla de chat.
     # La torre de visión en FP32, como ComfyUI: en BF16 algunos tokens de imagen se alejan mucho
     # (medido: similitud mínima 0,42 frente a 0,96). No está cuantizada en INT8 ni en NF4.
-    if next(te.visual.parameters()).dtype != torch.float32:
-        te.visual.float()
+    _ensure_visual_fp32(te.visual)
     vision = [vision_patches(img) for img in images]
     text = "".join(f"Picture {i + 1}: <|vision_start|><|image_pad|><|vision_end|>" for i in range(len(vision))) + prompt
     formatted = f"<|im_start|>user\n{text.strip()}<|im_end|>\n<|im_start|>assistant\n<think>\n"
@@ -533,7 +656,7 @@ def preprocess_mossimage():
 
     # ── FASE 1: TEXT ENCODER (Qwen3.5-9B) ───────────────────────────────────
     print("\n" + t("Loading {name}...", name=f"Text Encoder (Qwen3.5-9B {TEXT_ENCODER})"))
-    te, tokenizer = load_text_encoder("cuda")
+    te, tokenizer = load_text_encoder("cuda", use_vision=vision)
 
     encode_and_save(te, tokenizer, "", "_neg")
     # El trainer lee de aquí la base con la que se codificó la caché de edición.
@@ -673,7 +796,7 @@ def encode_preview_prompts(cache_dir, device, items, images_arg=None):
         free_vram()
 
     # El text encoder se carga una vez para todos los prompts (en CPU tarda).
-    te, tokenizer = load_text_encoder(device)
+    te, tokenizer = load_text_encoder(device, use_vision=vision)
     results, unconds = [], {}
     for slot, prompt in items:
         images = [reference_image(src, sizes[ctrl][1]) for src, ctrl in plan.get(slot, [])] if vision else ()
