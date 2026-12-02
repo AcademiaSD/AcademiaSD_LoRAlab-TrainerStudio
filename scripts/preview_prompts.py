@@ -440,7 +440,11 @@ class Encoder:
                 return
             self.process.terminate()
             self.process.wait()
-        env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""} if device == "cpu" else None
+        if device == "cpu":
+            env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
+        else:
+            import trainer_stream
+            env = trainer_stream.child_env()
         process = subprocess.Popen(args, cwd=self.base_dir, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    encoding="utf-8", errors="replace", bufsize=1)
