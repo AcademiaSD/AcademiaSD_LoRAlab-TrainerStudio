@@ -841,8 +841,12 @@ def load_index_nf4(model_cls, cache_dir, block_prefixes, device="cuda", compute_
 class preview_room:
     """Contexto para las previews: con block swap, todos los bloques del entrenamiento quedan aparcados mientras dura."""
 
+    def __init__(self, force=False):
+        self.force = bool(force)
+        self.swap = None
+
     def __enter__(self):
-        self.swap = ACTIVE_SWAP if (ACTIVE_SWAP is not None and ACTIVE_SWAP.swapping) else None
+        self.swap = ACTIVE_SWAP if (ACTIVE_SWAP is not None and (ACTIVE_SWAP.swapping or self.force)) else None
         if self.swap is not None:
             self.swap.suspend()
         return self
