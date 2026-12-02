@@ -35,6 +35,8 @@ import sys
 import traceback
 import importlib
 import shutil
+import contextlib
+import weakref
 import torch
 import torchvision.transforms.functional as F_vision
 from PIL import Image
@@ -225,7 +227,7 @@ LOW_RAM_MODE = bool(
     and SYSTEM_RAM_GB <= LOW_RAM_THRESHOLD_GB
 )
 
-CACHE_DIR = str(resolve_cache_dir(f"./cached_data_ltx23_{PROJECT_NAME}" if PROJECT_NAME else cfg_get("cache_dir"), DEFAULTS["cache_dir"]))
+CACHE_DIR = str(resolve_cache_dir(f"./cached_data_ltx23_{PROJECT_NAME}" if PROJECT_NAME else cfg_get("cache_dir", DEFAULTS["cache_dir"]), DEFAULTS["cache_dir"]))
 
 # LTX-2.3 exige dimensiones divisibles por 32.
 MULTIPLE = max(32, MULTIPLE)
@@ -599,12 +601,172 @@ def load_precache_pipeline_light(model_id, skip_text_encoders=True):
         )
 
 
+@contextlib.contextmanager
+def _without_allocator_warmup():
+    import transformers.modeling_utils as _mu
+    orig = getattr(_mu, "caching_allocator_warmup", None)
+    if orig is None:
+        yield
+        return
+    _mu.caching_allocator_warmup = lambda *args, **kwargs: None
+    try:
+        yield
+    finally:
+        _mu.caching_allocator_warmup = orig
+
+
+def _remove_hf_hook(mod):
+    if mod is not None and hasattr(mod, "_hf_hook"):
+        from accelerate.hooks import remove_hook_from_module
+        remove_hook_from_module(mod)
+
+
+def _park_gemma_embed_in_ram(embed, host):
+    if embed is None:
+        return embed
+    _remove_hf_hook(embed)
+    if getattr(embed, "weight", None) is None or embed.weight.is_meta:
+        return embed
+    if embed.weight.device.type != "cpu":
+        embed.to("cpu")
+    if getattr(embed, "_ltx23_parked", False):
+        return embed
+    host_ref = weakref.ref(host)
+
+    def _ids_to_cpu(mod, args):
+        if mod.weight.device.type != "cpu":
+            return None
+        return tuple(a.to("cpu") if torch.is_tensor(a) else a for a in args)
+
+    def _out_to_device(mod, args, out):
+        owner = host_ref()
+        if mod.weight.device.type != "cpu" or owner is None:
+            return None
+        target = None
+        for param in owner.parameters():
+            if param is mod.weight or param.is_meta:
+                continue
+            if param.device.type == "cuda":
+                return out.to(param.device)
+            if target is None:
+                target = param.device
+        if target is not None:
+            return out.to(target)
+        hook = getattr(owner, "_hf_hook", None)
+        if hook is not None and getattr(hook, "execution_device", None) is not None:
+            return out.to(torch.device(hook.execution_device))
+        return out
+
+    embed.register_forward_pre_hook(_ids_to_cpu)
+    embed.register_forward_hook(_out_to_device)
+    embed._ltx23_parked = True
+    return embed
+
+
+def _strip_unused_gemma_modules(model):
+    if hasattr(model, "lm_head"):
+        _remove_hf_hook(model.lm_head)
+        model.lm_head = torch.nn.Identity()
+    inner = getattr(model, "model", model)
+    lm = getattr(inner, "language_model", inner)
+    emb = getattr(lm, "embed_tokens", None)
+    if emb is not None:
+        _park_gemma_embed_in_ram(emb, lm)
+    for attr in ("vision_tower", "multi_modal_projector", "audio_tower"):
+        sub = getattr(inner, attr, None)
+        if sub is None:
+            continue
+        if any(p.is_meta for p in sub.parameters()):
+            continue
+        if any(hasattr(m, "_hf_hook") for m in sub.modules()):
+            continue
+        sub.to("cpu")
+    emb = lm = inner = None
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def load_gemma3_text_encoder_lean(path, device="cuda", compute_dtype=torch.bfloat16):
+    """
+    Gemma 3 12B NF4 con solo las capas de texto en VRAM (~5.56 GB en vez de ~7.80 GB):
+      * embed_tokens (262208 x 3840, 1.88 GiB BF16) se queda en RAM con hooks weakref;
+      * lm_head se sustituye por Identity (evita logits [1, seq, 262k]);
+      * vision_tower y multi_modal_projector no se usan y se quedan en CPU.
+    """
+    import transformers
+    from bitsandbytes.nn import Linear4bit, Params4bit
+
+    device = torch.device(device)
+    if device.type == "cuda" and device.index is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    cfg_te = transformers.AutoConfig.from_pretrained(path)
+    cls = getattr(transformers, cfg_te.architectures[0])
+    model = cls.from_pretrained(path, device_map={"": "cpu"}, torch_dtype=compute_dtype)
+    inner = getattr(model, "model", model)
+    lm = getattr(inner, "language_model", inner)
+    emb = lm.embed_tokens
+
+    moved = 0
+    if device.type == "cuda":
+        for _, mod in list(lm.named_modules()):
+            for cname, child in list(mod.named_children()):
+                w = getattr(child, "weight", None)
+                if not isinstance(w, Params4bit):
+                    continue
+                if isinstance(child, Linear4bit):
+                    child.weight = w.to(device)
+                    if child.bias is not None:
+                        child.bias.data = child.bias.data.to(device)
+                else:
+                    out_f, in_f = w.quant_state.shape
+                    with torch.device("meta"):
+                        new = Linear4bit(
+                            in_f,
+                            out_f,
+                            bias=child.bias is not None,
+                            quant_type="nf4",
+                            compute_dtype=compute_dtype,
+                        )
+                    new.weight = w.to(device)
+                    if child.bias is not None:
+                        new.bias = torch.nn.Parameter(child.bias.data.to(device), requires_grad=False)
+                    setattr(mod, cname, new)
+                moved += 1
+        for _, child in lm.named_children():
+            if child is emb:
+                continue
+            for mod in child.modules():
+                for _, p in list(mod._parameters.items()):
+                    if p is not None and not isinstance(p, Params4bit) and p.device.type != "cuda":
+                        p.data = p.data.to(device)
+                for k, b in list(mod._buffers.items()):
+                    if b is not None:
+                        mod._buffers[k] = b.to(device)
+        for k, b in list(lm._buffers.items()):
+            if b is not None:
+                lm._buffers[k] = b.to(device)
+
+    _park_gemma_embed_in_ram(emb, lm)
+    if hasattr(model, "lm_head"):
+        model.lm_head = torch.nn.Identity()
+    model.requires_grad_(False)
+    model.eval()
+    emb = lm = inner = None
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+        print("[4bit] Gemma 3 NF4 lean: {} layers in VRAM, embed_tokens in RAM ({:.2f} GB)".format(
+            moved, torch.cuda.memory_allocated() / 1e9))
+    return model
+
+
 def quantize_one_text_encoder_4bit(pipe, component_name):
     """
     Cuantiza UN text encoder concreto:
     - libera antes el original de RAM
-    - intenta cargarlo 4-bit directo a VRAM si no estamos en LOW_RAM
-    - si falla, intenta auto con offload
+    - si existe text_encoder_NF4, carga solo las capas de texto en VRAM (~5.56 GB) dejando embed_tokens en RAM
+    - si falla, intenta estrategias con offload
     - en LOW_RAM evita el fallback BF16 completo en CPU como primera opción
     """
     current_object = getattr(pipe, component_name, None)
@@ -636,13 +798,26 @@ def quantize_one_text_encoder_4bit(pipe, component_name):
         bnb_4bit_use_double_quant=True,
     )
 
+    prequantized = component_name + "_NF4"
+    if os.path.exists(os.path.join(MODEL_ID, prequantized, "config.json")):
+        try:
+            setattr(pipe, component_name, load_gemma3_text_encoder_lean(os.path.join(MODEL_ID, prequantized)))
+            print("[4bit] " + t("Current VRAM: {gb:.2f} GB", gb=vram_gb()))
+            return True, "lean NF4"
+        except Exception as exc:
+            print("[4bit] " + t("{name} failed with {label}: {error}", name=component_name, label="lean NF4", error=exc))
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        base_kwargs = {"subfolder": prequantized}
+    else:
+        base_kwargs = {"subfolder": component_name, "quantization_config": bnb_cfg}
+
     offload_dir = os.path.join(".", "_offload_tmp_{}".format(component_name))
     os.makedirs(offload_dir, exist_ok=True)
 
     strategies = []
 
-    # En baja RAM evitamos intentar meter todo directamente en CUDA de golpe.
-    # Es preferible device_map auto con límites de CPU/GPU.
     if not LOW_RAM_MODE:
         strategies.append(
             (
@@ -664,14 +839,6 @@ def quantize_one_text_encoder_4bit(pipe, component_name):
         )
     )
 
-    # text_encoder_NF4/ es este mismo text encoder ya cuantizado con bnb_cfg (salidas idénticas):
-    # se carga tal cual, sin leer ni descargar el FP32 de ~49 GB.
-    prequantized = component_name + "_NF4"
-    if os.path.exists(os.path.join(MODEL_ID, prequantized, "config.json")):
-        base_kwargs = {"subfolder": prequantized}
-    else:
-        base_kwargs = {"subfolder": component_name, "quantization_config": bnb_cfg}
-
     for label, extra_kwargs in strategies:
         kwargs = {
             "torch_dtype": torch.bfloat16,
@@ -683,18 +850,19 @@ def quantize_one_text_encoder_4bit(pipe, component_name):
         try:
             print("[4bit] " + t("{name} -> trying {label}...", name=component_name, label=label))
 
-            new_object = component_class.from_pretrained(
-                MODEL_ID,
-                **kwargs
-            )
+            with _without_allocator_warmup():
+                new_object = component_class.from_pretrained(
+                    MODEL_ID,
+                    **kwargs
+                )
 
+            _strip_unused_gemma_modules(new_object)
             setattr(pipe, component_name, new_object)
+            del new_object
 
             print("[4bit] " + t("{name} quantized OK with {label}.", name=component_name, label=label))
             print("[4bit] " + t("Current VRAM: {gb:.2f} GB", gb=vram_gb()))
 
-            # No borramos la carpeta si la estrategia usó offload,
-            # porque podría contener datos necesarios durante la ejecución.
             if os.path.exists(offload_dir) and "offload" not in label.lower():
                 try:
                     shutil.rmtree(offload_dir, ignore_errors=True)
@@ -1222,19 +1390,13 @@ def preprocess_ltx23():
     # Offload.
     # ------------------------------------------------------------------
     if used_4bit:
-        vae = getattr(pipe, "vae", None)
-
-        if vae is not None:
-            vae.to("cuda")
-
-        # Evitar que el pipeline intente moverlos de golpe a CUDA más adelante
         for attr in ("text_encoder", "text_encoder_2", "text_encoder_3", "connectors"):
             _patch_module_to_noop_device(getattr(pipe, attr, None))
 
         text_device = "cuda"
 
-        print("[OFFLOAD] " + t("4bit on -> 4-bit text encoder(s) + VAE in VRAM."))
-        print("[VRAM] " + t("after 4bit + VAE: {gb:.2f} GB", gb=vram_gb()))
+        print("[OFFLOAD] " + t("4bit on -> 4-bit text encoder in VRAM; the VAE comes after the texts."))
+        print("[VRAM] " + t("after 4bit: {gb:.2f} GB", gb=vram_gb()))
 
     else:
         text_device = setup_offload(pipe, PRECACHE_OFFLOAD)
@@ -1257,7 +1419,8 @@ def preprocess_ltx23():
 
     print("[VRAM] " + t("peak after the negative prompt: {gb:.2f} GB", gb=vram_peak_gb()))
 
-    free_vram(neg_result)
+    del neg_result
+    free_vram()
 
     # ------------------------------------------------------------------
     # CUSTOM PROMPT
@@ -1274,26 +1437,63 @@ def preprocess_ltx23():
             custom_result = encode_prompt(pipe, custom_prompt, text_device)
 
         save_prompt_result(custom_result, prefix)
-        free_vram(custom_result)
+        del custom_result
+        free_vram()
         for f in os.listdir(CACHE_DIR):
             if f.startswith((prefix + "video_text", prefix + "audio_text")):
                 os.remove(os.path.join(CACHE_DIR, f))
         preview_prompts.save_text(CACHE_DIR, slot, custom_prompt)
 
     # ------------------------------------------------------------------
-    # DATASET
+    # DATASET (Pass 1: text prompts; Pass 2: VAE latents)
     # ------------------------------------------------------------------
+    structures = {}
+    for idx, filename in enumerate(images, start=1):
+        base = os.path.splitext(filename)[0]
+        prompt_structure_path = os.path.join(CACHE_DIR, f"{base}_prompt_structure.json")
+        prompt = read_prompt(base)
+        if os.path.exists(prompt_structure_path):
+            with open(prompt_structure_path, "r", encoding="utf-8") as f:
+                structures[base] = (prompt, json.load(f))
+            continue
+
+        print(f"[{idx}/{len(images)}] " + t("Text") + f": {filename}")
+        print("Prompt:", prompt)
+
+        with torch.inference_mode():
+            prompt_result = encode_prompt(pipe, prompt, text_device)
+
+        structures[base] = (prompt, save_prompt_result(prompt_result, f"{base}_prompt"))
+
+        for path, tensor in extract_prompt_tensors(prompt_result):
+            print(" ", path, tuple(tensor.shape), tensor.dtype)
+
+        del prompt_result
+        free_vram()
+
+    print("[VRAM] " + t("peak after the texts: {gb:.2f} GB", gb=vram_peak_gb()))
+
+    for attr in list_text_encoder_components(pipe):
+        unload_pipeline_component(pipe, attr)
+    free_vram()
+
+    vae = getattr(pipe, "vae", None)
+    if vae is not None and not any(hasattr(m, "_hf_hook") for m in vae.modules()):
+        vae.to("cuda")
+    vae = None
+    print("[VRAM] " + t("VAE in VRAM: {gb:.2f} GB", gb=vram_gb()))
+
     for idx, filename in enumerate(images, start=1):
         base = os.path.splitext(filename)[0]
 
         video_path = os.path.join(CACHE_DIR, f"{base}_video_latent.pt")
         audio_path = os.path.join(CACHE_DIR, f"{base}_audio_latent.pt")
-        prompt_structure_path = os.path.join(CACHE_DIR, f"{base}_prompt_structure.json")
+        info_path = os.path.join(CACHE_DIR, f"{base}_info.json")
 
         if (
             os.path.exists(video_path)
             and os.path.exists(audio_path)
-            and os.path.exists(prompt_structure_path)
+            and os.path.exists(info_path)
         ):
             print(f"[{idx}/{len(images)}] {t('SKIP')} {filename}")
             continue
@@ -1320,7 +1520,6 @@ def preprocess_ltx23():
 
         print("Bucket:", f"{bw}x{bh}")
 
-        # VIDEO VAE
         print(t("Encoding video latent..."))
 
         with torch.inference_mode():
@@ -1330,28 +1529,13 @@ def preprocess_ltx23():
 
         print("Video latent:", tuple(video_latent.shape))
 
-        # AUDIO LATENT
         audio_latent = make_audio_latent(video_latent, audio_channels)
         torch.save(audio_latent, audio_path)
 
         print("Audio latent:", tuple(audio_latent.shape))
-
-        # TEXT
-        prompt = read_prompt(base)
-
-        print("Prompt:", prompt)
-
-        with torch.inference_mode():
-            prompt_result = encode_prompt(pipe, prompt, text_device)
-
-        structure = save_prompt_result(prompt_result, f"{base}_prompt")
-
-        print("Prompt result:")
-        for path, tensor in extract_prompt_tensors(prompt_result):
-            print(" ", path, tuple(tensor.shape), tensor.dtype)
-
         print("[VRAM] " + t("accumulated peak: {gb:.2f} GB", gb=vram_peak_gb()))
 
+        prompt, structure = structures[base]
         atomic_json(
             {
                 "filename": filename,
@@ -1364,10 +1548,11 @@ def preprocess_ltx23():
                 "audio_latent": os.path.basename(audio_path),
                 "prompt_structure": structure,
             },
-            os.path.join(CACHE_DIR, f"{base}_info.json"),
+            info_path,
         )
 
-        free_vram(prompt_result, audio_latent)
+        del video_latent, audio_latent, image
+        free_vram()
 
     # ------------------------------------------------------------------
     # CACHE INFO
@@ -1396,7 +1581,8 @@ def preprocess_ltx23():
 
     atomic_json(cache_info, os.path.join(CACHE_DIR, "cache_info.json"))
 
-    free_vram(pipe)
+    del pipe
+    free_vram()
 
     print()
     print("=" * 80)
