@@ -132,6 +132,7 @@ DEFAULTS = {
     "max_grad_norm": 1.0,
     "save_every": 50,
     "seed": 42,
+    "preview_seed": -1,
     "timestep_sampling": "logit_normal",  # uniform | logit_normal (t del flow matching)
     "regularizer": True,            # mezcla el minted pack en la etapa AR
     "regularizer_ratio": 0.5,       # proporcion de pasos AR con cancion minted
@@ -194,6 +195,7 @@ LR                = lora_options.optimizer_lr(OPTIMIZER, LR)
 MAX_GRAD_NORM    = float(_g("max_grad_norm"))
 SAVE_EVERY       = int(_g("save_every"))
 SEED             = int(_g("seed"))
+PREVIEW_SEED     = int(_g("preview_seed") if _g("preview_seed") is not None else DEFAULTS["preview_seed"])
 T_SAMPLING       = str(_g("timestep_sampling"))
 REGULARIZER_ON   = bool(_g("regularizer"))
 REGULARIZER_RATIO = float(_g("regularizer_ratio"))
@@ -250,6 +252,7 @@ print(f"  {'T sampling':<22}: {_ts_note}")
 _pv_note = f"every {PREVIEW_EVERY} | ode {PREVIEW_ODE} | {PREVIEW_SECONDS}s | cfg {PREVIEW_CFG if PREVIEW_CFG > 0 else 1.0:g}*"
 print(f"  {t('Preview'):<22}: {_pv_note}")
 print(f"  {t('Seed'):<22}: {SEED} ({t('random') if SEED <= 0 else t('fixed')})")
+print(f"  {t('Preview Seed'):<22}: {PREVIEW_SEED if PREVIEW_SEED > 0 else t('(uses seed)')}")
 
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -860,7 +863,7 @@ def run_preview(model, step, stage, sample_name=None, index=0, letra=None):
     if letra is None:
         letra = _preview_letra(sample_name)
     model.eval()
-    seed = SEED if SEED > 0 else random.randint(1, 2147483647)
+    seed = PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647))
     print("  ↳ " + t("Preview seed used: {seed}", seed=seed))
     try:
         frames = max(8, int(PREVIEW_SECONDS * 25))
@@ -952,7 +955,7 @@ _live_mtime = None
 def reload_live_settings():
     """Aplica al siguiente paso los ajustes compatibles con el modelo cargado."""
     global _live_mtime, TOTAL_STEPS, SAVE_EVERY, LR, MAX_GRAD_NORM
-    global PREVIEW_EVERY, PREVIEW_ODE, PREVIEW_SECONDS, PREVIEW_COMPARE_BASE, PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM, SEED
+    global PREVIEW_EVERY, PREVIEW_ODE, PREVIEW_SECONDS, PREVIEW_COMPARE_BASE, PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM, PREVIEW_SEED
     try:
         mtime = os.path.getmtime(CONFIG_PATH)
     except OSError:
@@ -992,7 +995,7 @@ def reload_live_settings():
         PREVIEW_CAPTION_MODE = mode
     elif mode != PREVIEW_CAPTION_MODE:
         changes.append(f"preview_caption_mode: {mode} ignored (unsupported)")
-    SEED = fresh("seed", int, SEED)  # affects previews only after startup
+    PREVIEW_SEED = fresh("preview_seed", int, PREVIEW_SEED)
     preview_prompts.live_update(PREVIEW_PROMPTS, raw, changes)
     return changes
 

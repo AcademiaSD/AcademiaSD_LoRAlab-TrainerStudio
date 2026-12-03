@@ -125,6 +125,7 @@ def main():
             "--lora_batch_size", str(batch_size),
             "--total_steps", str(total_steps),
             "--seed", str(int(42 if train_cfg.get("seed") in (None, "") else train_cfg.get("seed"))),
+            "--preview_seed", str(int(-1 if train_cfg.get("preview_seed") in (None, "") else train_cfg.get("preview_seed"))),
             "--lr_scheduler", str(train_cfg.get("lr_scheduler", "cosine")),
             "--warmup_steps", str(max(0, int(train_cfg.get("warmup_steps", 0)))),
             "--lr_cycles", str(max(1, int(train_cfg.get("lr_cycles", 1)))),

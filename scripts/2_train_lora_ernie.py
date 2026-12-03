@@ -62,7 +62,7 @@ WEIGHT_DECAY=float(cfg.get("weight_decay",0)); OPTIMIZER=lora_options.optimizer_
 PREVIEW_STEPS=int(cfg.get("preview_steps",28)); PREVIEW_CFG=float(cfg.get("preview_cfg",4)); PREVIEW_SIZE=int(cfg.get("preview_size",0)); PREVIEW_WIDTH=int(cfg.get("preview_width",0)); PREVIEW_HEIGHT=int(cfg.get("preview_height",0))
 PREVIEW_MODE=cfg.get("preview_caption_mode","first")
 PREVIEW_PROMPTS=preview_prompts.settings(cfg)   # Custom Prompts (hasta 4), cambian en caliente
-SEED=int(cfg.get("seed",42)); TRIGGER=cfg.get("trigger_word","").strip(); CUSTOM=cfg.get("preview_custom_prompt","").strip()
+SEED=int(42 if cfg.get("seed") in (None,"") else cfg.get("seed")); PREVIEW_SEED=int(-1 if cfg.get("preview_seed") in (None,"") else cfg.get("preview_seed")); TRIGGER=cfg.get("trigger_word","").strip(); CUSTOM=cfg.get("preview_custom_prompt","").strip()
 os.makedirs(OUT,exist_ok=True); RESUME=os.path.join(OUT,"resume_checkpoint"); OPT=os.path.join(OUT,"optimizer.pt"); STEPFILE=os.path.join(OUT,"current_step.txt")
 torch.manual_seed(SEED if SEED>0 else random.randrange(2**31)); random.seed(SEED if SEED>0 else None)
 
@@ -128,7 +128,7 @@ def preview(model,scheduler,emb,shape,step,index=0,prompt=""):
         neg=torch.load(os.path.join(CACHE,"_neg_embed.pt"),weights_only=True)
         text,lens=pad_text([neg,emb],device)
     else: text,lens=pad_text([emb],device)
-    actual_seed=SEED if SEED>0 else random.randint(1,2147483647)
+    actual_seed=PREVIEW_SEED if PREVIEW_SEED>0 else (SEED if SEED>0 else random.randint(1,2147483647))
     gen=torch.Generator(device=device).manual_seed(actual_seed)
     lat=torch.randn((1,128,H,W),device=device,dtype=COMPUTE_DTYPE,generator=gen)
     sigmas=torch.linspace(1,0,PREVIEW_STEPS+1,device="cpu")[:-1]
@@ -263,7 +263,7 @@ def main():
             if live_mtime is None: live_mtime=mt
             elif mt!=live_mtime:
                 fresh=json.load(open(CONFIG,encoding="utf-8")); live_mtime=mt; changed=[]
-                for key,var,cast in (("total_steps","STEPS",int),("save_every","SAVE_EVERY",int),("lr","LR",lambda v: lora_options.optimizer_lr(OPTIMIZER,float(v))),("max_grad_norm","MAX_GRAD_NORM",float),("preview_every","PREVIEW_EVERY",int),("preview_steps","PREVIEW_STEPS",int),("preview_cfg","PREVIEW_CFG",float),("preview_size","PREVIEW_SIZE",int),("preview_width","PREVIEW_WIDTH",int),("preview_height","PREVIEW_HEIGHT",int),("preview_caption_mode","PREVIEW_MODE",str),("preview_custom_prompt","CUSTOM",str),("seed","SEED",int)):
+                for key,var,cast in (("total_steps","STEPS",int),("save_every","SAVE_EVERY",int),("lr","LR",lambda v: lora_options.optimizer_lr(OPTIMIZER,float(v))),("max_grad_norm","MAX_GRAD_NORM",float),("preview_every","PREVIEW_EVERY",int),("preview_steps","PREVIEW_STEPS",int),("preview_cfg","PREVIEW_CFG",float),("preview_size","PREVIEW_SIZE",int),("preview_width","PREVIEW_WIDTH",int),("preview_height","PREVIEW_HEIGHT",int),("preview_caption_mode","PREVIEW_MODE",str),("preview_custom_prompt","CUSTOM",str),("preview_seed","PREVIEW_SEED",int)):
                     old=globals()[var]; new=cast(fresh.get(key,old)); globals()[var]=new
                     if old!=new: changed.append(f"{key}: {old} -> {new}")
                 preview_prompts.live_update(PREVIEW_PROMPTS,fresh,changed)
@@ -331,7 +331,7 @@ def main():
     elif PREVIEW_SIZE>0:
         scale=PREVIEW_SIZE/16/math.sqrt(h*w); h=max(2,round(h*scale/2)*2); w=max(2,round(w*scale/2)*2)
     grid.run(model,min(step,STEPS),[(text,e,(h,w)) for text,e in items],
-             xy_grid.preview_renderer(lambda e,hw: preview(model,scheduler,e,hw,0),globals()),
-             SEED if SEED>0 else random.randint(1,2147483647))
+             xy_grid.preview_renderer(lambda e,hw: preview(model,scheduler,e,hw,0),globals(),seed_key="PREVIEW_SEED"),
+             PREVIEW_SEED if PREVIEW_SEED>0 else (SEED if SEED>0 else random.randint(1,2147483647)))
 
 if __name__=="__main__": main()
