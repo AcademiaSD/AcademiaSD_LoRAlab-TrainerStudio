@@ -42,6 +42,7 @@ import xy_grid
 import output_preservation
 import subject_masks
 import block_swap
+import dataset_sampler
 from project_layout import resolve_cache_dir, resolve_model_dir, resolve_output_dir
 
 # El VAE de Ming (RGBA, 16 canales) tampoco está en diffusers: viene del repo oficial.
@@ -920,6 +921,7 @@ def train_mingimage():
             H, W = max(2, round(H * s / 2) * 2), max(2, round(W * s / 2) * 2)
         run_preview(model, scheduler, sample["emb"], sample["emb2"], (H, W), step, ctrl)
 
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -940,8 +942,7 @@ def train_mingimage():
 
             t0 = time.time()
 
-            size = random.choice(list(buckets))
-            names = [random.choice(buckets[size]) for _ in range(BATCH_SIZE)]
+            size, names = sampler.next_batch()
             latents = torch.cat([cache_data[n]["lat"] for n in names]).to("cuda", non_blocking=True).float()
             embeds = [cache_data[n]["emb"].to("cuda", non_blocking=True) for n in names]
             embeds2 = [cache_data[n]["emb2"].to("cuda", non_blocking=True) for n in names]

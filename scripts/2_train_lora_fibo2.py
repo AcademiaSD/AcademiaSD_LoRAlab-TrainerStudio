@@ -43,6 +43,7 @@ import xy_grid
 import output_preservation
 import subject_masks
 import block_swap
+import dataset_sampler
 from project_layout import resolve_cache_dir, resolve_model_dir, resolve_output_dir
 import fibo2_caption
 import fibo2_lora
@@ -1025,6 +1026,7 @@ def train_fibo2():
             H, W = H - H % 2, W - W % 2
         run_preview(model, scheduler, sample, neg, (H, W), step)
 
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -1045,8 +1047,7 @@ def train_fibo2():
 
             t0 = time.time()
 
-            size = random.choice(list(buckets))
-            names = [random.choice(buckets[size]) for _ in range(BATCH_SIZE)]
+            size, names = sampler.next_batch()
             latents = torch.cat([cache_data[n]["lat"] for n in names]).to("cuda", non_blocking=True)
 
             H, W = size

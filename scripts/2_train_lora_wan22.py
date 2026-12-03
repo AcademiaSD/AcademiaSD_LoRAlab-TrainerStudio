@@ -48,6 +48,7 @@ import lora_options
 import training_metrics
 import preview_prompts
 import block_swap
+import dataset_sampler
 import wan22_model as wan
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
@@ -1035,6 +1036,7 @@ def train_wan22():
 
     reload_live_settings()
     metrics = training_metrics.MetricsLog(OUTPUT_DIR, start_step)
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -1061,8 +1063,7 @@ def train_wan22():
                 current = "high" if random.random() < share else "low"
             model = experts.use(current)
 
-            size = random.choice(list(buckets))
-            names = [random.choice(buckets[size]) for _ in range(BATCH_SIZE)]
+            size, names = sampler.next_batch()
             latents = torch.cat([cache_data[n]["lat"] for n in names]).to("cuda", non_blocking=True).float()
             embeds = torch.stack([pad_text(cache_data[n]["emb"]) for n in names]).to("cuda", non_blocking=True)
 
@@ -1098,7 +1099,9 @@ def train_wan22():
                                   "Lower Max Frames or the resolution in Pre-Cache, or turn on Activation Offload.",
                                   n=len(buckets[size]), f=(f_ - 1) * 4 + 1, w=w_ * wan.SPATIAL, h=h_ * wan.SPATIAL))
                 del buckets[size]
-                if not buckets:
+                try:
+                    sampler.drop_bucket(size)
+                except ValueError:
                     print("[!] " + t("No sample fits in VRAM."))
                     sys.exit(1)
                 step -= 1

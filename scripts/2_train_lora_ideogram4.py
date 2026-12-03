@@ -41,6 +41,7 @@ import output_preservation
 import subject_masks
 import block_swap
 import gpu_stats
+import dataset_sampler
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -927,6 +928,7 @@ def train_ideogram4():
             gh, gw = max(1, round(gh * s)), max(1, round(gw * s))
         run_preview(model, scheduler, cache_data[p_name]["emb"], (gh, gw), step)
 
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -947,8 +949,7 @@ def train_ideogram4():
 
             t0 = time.time()
 
-            gh, gw = random.choice(list(buckets))
-            names = [random.choice(buckets[(gh, gw)]) for _ in range(BATCH_SIZE)]
+            (gh, gw), names = sampler.next_batch()
             latents = torch.stack([cache_data[n]["lat"] for n in names]).to("cuda", non_blocking=True)
             latents = latents.view(len(names), gh * gw, 128).float()
             llm, position_ids, segment_ids, indicator, n_text = model_inputs(

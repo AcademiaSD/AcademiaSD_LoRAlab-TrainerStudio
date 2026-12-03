@@ -61,6 +61,7 @@ import lora_options
 import training_metrics
 import preview_prompts
 import block_swap
+import dataset_sampler
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -2922,6 +2923,7 @@ def train_ltx23():
 
     reload_live_settings()
     metrics = training_metrics.MetricsLog(OUTPUT_DIR, start_step)
+    sampler = dataset_sampler.FlatEpochSampler(entries)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -2942,7 +2944,7 @@ def train_ltx23():
             loss_video = None
             loss_audio = None
 
-            entry = random.choice(entries)
+            entry = sampler.next_item()
 
             video_clean = entry["video"].to("cuda", dtype=COMPUTE_DTYPE, non_blocking=True)
             audio_clean = entry["audio"].to("cuda", dtype=COMPUTE_DTYPE, non_blocking=True)

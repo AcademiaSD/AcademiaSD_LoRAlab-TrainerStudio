@@ -38,6 +38,7 @@ import preview_prompts
 import xy_grid
 import output_preservation
 import subject_masks
+import dataset_sampler
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -1025,6 +1026,7 @@ def train_qwen_image21():
             H, W = max(2, round(H * s) * 2), max(2, round(W * s) * 2)
         run_preview(model, scheduler, sample, neg, (H, W), step)
 
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -1045,8 +1047,7 @@ def train_qwen_image21():
 
             t0 = time.time()
 
-            size = random.choice(list(buckets))
-            names = [random.choice(buckets[size]) for _ in range(BATCH_SIZE)]
+            size, names = sampler.next_batch()
             latents = torch.cat([cache_data[n]["lat"] for n in names]).to("cuda", non_blocking=True)
             embeds, masks = collate_text([cache_data[n]["emb"] for n in names], [cache_data[n]["msk"] for n in names])
             embeds = embeds.to("cuda", non_blocking=True)
