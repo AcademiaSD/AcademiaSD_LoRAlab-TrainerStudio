@@ -40,6 +40,7 @@ import xy_grid
 import output_preservation
 import subject_masks
 import block_swap
+import gpu_stats
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -419,6 +420,19 @@ class VaeHolder:
         return cls.vae
 
 
+VRAM_USABLE_GB = 1e9
+PREVIEW_UNSWAPPED_MIN_BYTES = int(9.5 * 1024 ** 3)
+PREVIEW_NO_CFG_MIN_BYTES = int(4.0 * 1024 ** 3)
+
+
+def _preview_free_bytes():
+    free_b, _ = gpu_stats.mem_get_info()
+    if VRAM_USABLE_GB < 1e8:
+        cap_b = max(0, int(VRAM_USABLE_GB * (1024 ** 3)) - torch.cuda.memory_allocated())
+        return min(free_b, cap_b)
+    return free_b
+
+
 class UncondHolder:
     # Transformer incondicional (CFG asimétrico, ~4.3 GB en NF4). Solo lo usan las previews:
     # se lee del disco una vez, vive en RAM y sube a la GPU mientras dura cada preview.
@@ -431,15 +445,22 @@ class UncondHolder:
         train_swap = block_swap.ACTIVE_SWAP
         if cls.model is None:
             print("  " + t("Loading the unconditional transformer (preview CFG)..."))
-            if train_swap is not None and train_swap.swapping:
+            train_suspended = train_swap is not None and train_swap._suspended is not None
+            need_swap = (
+                (train_swap is not None and (train_swap.swapping or train_suspended))
+                or _preview_free_bytes() < PREVIEW_UNSWAPPED_MIN_BYTES
+            )
+            if need_swap:
                 cls.model, _, _ = block_swap.load_bnb_nf4(
                     Ideogram4Transformer2DModel, os.path.join(MODEL_ID, "unconditional_transformer"),
                     BLOCK_PREFIXES, "cuda", COMPUTE_DTYPE)
                 lora_options.to_compute_dtype(cls.model, COMPUTE_DTYPE).eval()
-                cls.swap = block_swap.BlockSwap(list(cls.model.layers), 0, pin=True, log=print,
-                                                park=SWAP_CFG.park_mode, ram_reserve_gb=SWAP_CFG.ram_reserve_gb,
-                                                ram_limit_gb=SWAP_CFG.ram_limit_gb)
-                block_swap.ACTIVE_SWAP = train_swap   # el del entrenamiento sigue siendo el activo
+                try:
+                    cls.swap = block_swap.BlockSwap(list(cls.model.layers), 0, pin=True, log=print,
+                                                    park=SWAP_CFG.park_mode, ram_reserve_gb=SWAP_CFG.ram_reserve_gb,
+                                                    ram_limit_gb=SWAP_CFG.ram_limit_gb)
+                finally:
+                    block_swap.ACTIVE_SWAP = train_swap
             else:
                 cls.model = lora_options.to_compute_dtype(Ideogram4Transformer2DModel.from_pretrained(
                     MODEL_ID, subfolder="unconditional_transformer", torch_dtype=COMPUTE_DTYPE), COMPUTE_DTYPE).eval()
@@ -447,8 +468,14 @@ class UncondHolder:
 
     @classmethod
     def release(cls):
-        if cls.model is not None and cls.swap is None:
-            cls.model.to("cpu")
+        if cls.model is not None and cls.swap is not None:
+            cls.swap.reset()
+        elif cls.model is not None:
+            if any(isinstance(m, Linear4bit) for m in cls.model.modules()):
+                cls.model = None
+                free_vram()
+            else:
+                cls.model.to("cpu")
 
 
 BLOCK_PREFIXES = ("layers.",)
@@ -472,10 +499,9 @@ def denoise(model, scheduler, feat, gh, gw, generator):
     gws = [PREVIEW_CFG] * PREVIEW_STEPS
     if use_cfg and PREVIEW_STEPS > 6:
         gws[-3:] = [min(PREVIEW_CFG, 3.0)] * 3
-    uncond = UncondHolder.get() if use_cfg else None
-    neg = llm.new_zeros(1, gh * gw, llm.shape[-1])
-
     try:
+        uncond = UncondHolder.get() if use_cfg else None
+        neg = llm.new_zeros(1, gh * gw, llm.shape[-1])
         for i, t in enumerate(scheduler.timesteps):
             t_model = (1.0 - t.float() / 1000).expand(1).to(COMPUTE_DTYPE)
             hidden = torch.cat([latents.new_zeros(1, n, 128), latents], dim=1).to(COMPUTE_DTYPE)
@@ -488,7 +514,8 @@ def denoise(model, scheduler, feat, gh, gw, generator):
                 v = gws[i] * v + (1.0 - gws[i]) * v_neg
             latents = scheduler.step(-v, t, latents, return_dict=False)[0]
     finally:
-        if uncond is not None:
+        uncond = None
+        if use_cfg:
             UncondHolder.release()
 
     return latents
@@ -503,28 +530,35 @@ def run_preview(model, scheduler, feat, size, step):
     print("  ↳ " + t("Preview seed used: {seed}", seed=actual_seed))
 
     try:
+        free_vram()
+        min_free = PREVIEW_UNSWAPPED_MIN_BYTES if PREVIEW_CFG > 1.0 else PREVIEW_NO_CFG_MIN_BYTES
+        force_room = _preview_free_bytes() < min_free
         # Con block swap, los bloques residentes del entrenamiento se aparcan mientras dura la preview.
-        with torch.no_grad(), block_swap.preview_room():
+        with torch.no_grad(), block_swap.preview_room(force=force_room):
             g = torch.Generator(device="cuda").manual_seed(actual_seed)
             latents = denoise(model, scheduler, feat, gh, gw, g)
             free_vram()
 
-            vae = VaeHolder.get().to("cuda")
-            bn_mean = vae.bn.running_mean.view(1, 1, -1).float()
-            bn_std = torch.sqrt(vae.bn.running_var + vae.config.batch_norm_eps).view(1, 1, -1).float()
-            z = (latents * bn_std + bn_mean).view(1, gh, gw, 2, 2, 32).permute(0, 5, 1, 3, 2, 4)
-            z = z.reshape(1, 32, gh * 2, gw * 2).to(vae.dtype)
+            vae = VaeHolder.get()
             try:
-                img = vae.decode(z, return_dict=False)[0]
-            except torch.OutOfMemoryError:
-                # Con poca VRAM y el entrenamiento cargado no siempre cabe entera: por mosaicos usa mucha
-                # menos memoria, a cambio de alguna marca leve en las uniones. Sigue así el resto del run.
-                print("  ↳ " + t("Low VRAM: tiled VAE decode for previews"))
-                torch.cuda.empty_cache()
-                vae.enable_tiling()
-                img = vae.decode(z, return_dict=False)[0]
-            img = ((img.float() / 2 + 0.5).clamp(0, 1)[0].cpu().permute(1, 2, 0).numpy() * 255).astype("uint8")
-            vae.to("cpu")
+                vae.to("cuda")
+                bn_mean = vae.bn.running_mean.view(1, 1, -1).float()
+                bn_std = torch.sqrt(vae.bn.running_var + vae.config.batch_norm_eps).view(1, 1, -1).float()
+                z = (latents * bn_std + bn_mean).view(1, gh, gw, 2, 2, 32).permute(0, 5, 1, 3, 2, 4)
+                z = z.reshape(1, 32, gh * 2, gw * 2).to(vae.dtype)
+                try:
+                    img = vae.decode(z, return_dict=False)[0]
+                except torch.OutOfMemoryError:
+                    # Con poca VRAM y el entrenamiento cargado no siempre cabe entera: por mosaicos usa mucha
+                    # menos memoria, a cambio de alguna marca leve en las uniones. Sigue así el resto del run.
+                    print("  ↳ " + t("Low VRAM: tiled VAE decode for previews"))
+                    torch.cuda.empty_cache()
+                    vae.enable_tiling()
+                    img = vae.decode(z, return_dict=False)[0]
+                img = ((img.float() / 2 + 0.5).clamp(0, 1)[0].cpu().permute(1, 2, 0).numpy() * 255).astype("uint8")
+            finally:
+                vae.to("cpu")
+                free_vram()
 
         from PIL import Image
         out = os.path.join(OUTPUT_DIR, preview_prompts.preview_name(step, PREVIEW_NOW["index"]))
@@ -612,7 +646,7 @@ def reload_live_settings():
 
 
 def train_ideogram4():
-    global LORA_RANK, LORA_ALPHA, USE_RSLORA, USE_LORAPLUS, LORAPLUS_RATIO, USE_LOKR, LOKR_FACTOR, USE_DORA  # al reanudar se toman del checkpoint (el alpha se exporta con el LoRA)
+    global VRAM_USABLE_GB, LORA_RANK, LORA_ALPHA, USE_RSLORA, USE_LORAPLUS, LORAPLUS_RATIO, USE_LOKR, LOKR_FACTOR, USE_DORA  # al reanudar se toman del checkpoint (el alpha se exporta con el LoRA)
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
 
@@ -629,6 +663,7 @@ def train_ideogram4():
     pres = output_preservation.Preservation(cfg, CACHE_DIR, OUTPUT_DIR, TRIGGER_WORD, os.path.join(os.path.dirname(os.path.abspath(__file__)), "1_pre_cache_ideogram4.py"))
 
     card_gb, usable_gb = block_swap.apply_vram_profile(SWAP_CFG.vram_profile, log=print, t=t)
+    VRAM_USABLE_GB = usable_gb
 
     print(t("Loading {name}...", name="Ideogram 4 Transformer (NF4)"))
     t0 = time.time()
