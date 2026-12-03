@@ -127,8 +127,8 @@ def preview(model,scheduler,emb,shape,step,index=0,prompt=""):
         neg=torch.load(os.path.join(CACHE,"_neg_embed.pt"),weights_only=True)
         text,lens=pad_text([neg,emb],device)
     else: text,lens=pad_text([emb],device)
-    gen=torch.Generator(device=device)
-    gen.manual_seed((SEED if SEED>0 else int(time.time()))+step)
+    actual_seed=SEED if SEED>0 else random.randint(1,2147483647)
+    gen=torch.Generator(device=device).manual_seed(actual_seed)
     lat=torch.randn((1,128,H,W),device=device,dtype=COMPUTE_DTYPE,generator=gen)
     sigmas=torch.linspace(1,0,PREVIEW_STEPS+1,device="cpu")[:-1]
     scheduler.set_timesteps(sigmas=sigmas,device=device)
