@@ -17,6 +17,7 @@ What was added, newest first. Each entry links to its commit.
 
 **2026-12-03**
 
+- **MiniMax-H3 and MiniMax-H3 Image: lighter Pre-Cache** — with text-only prompts the vision tower of the text encoder is no longer loaded, and the audio VAE loads only after the texts and only when the dataset has clips or audio: the text encoder takes 13.0 GB of VRAM instead of 13.9 GB (13.3 GB in MiniMax-H3 Image), with the same cache. Edit LoRAs keep the vision tower. MiniMax-H3 Image previews now decode on the CPU by default when the setting is missing, as in the GUI. By [@Synergyart](https://github.com/Synergyart) ([details](#minimax-h3--video-audio-and-refmods)) [`ffdf9b8`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/ffdf9b8) ([#101](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/101))
 - **Ideogram 4 previews with CFG fit in 16 GB** — with the **Auto** profile on a 16 GB card, a CFG preview put the unconditional transformer on the GPU next to the whole training model and reached 15.2 GB, at the edge of the card. Now, when less than 9.5 GB is free, the training's blocks wait in RAM during the preview and the unconditional transformer comes to the GPU block by block, as with the smaller profiles: 11.2 GB at 1024², just as fast. The VAE also goes back to RAM if the decode fails. By [@Synergyart](https://github.com/Synergyart) ([details](#ideogram-4--image-loras)) [`735324e`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/735324e) ([#100](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/100))
 
 **2026-12-02**
@@ -1172,6 +1173,7 @@ MiniMax-H3 is a 33B model that generates **video and audio together**. The offic
 - **VRAM profiles** for 32 / 24 / 16 / 12 / 10 / 8 GB cards size the block swap to your resolution and captions; choosing a smaller card than yours simulates it. Parked blocks can live in RAM, on disk (for 16 GB of RAM) or switch automatically.
 - **RefMod:** encodes a few reference stills or clips into a file that ComfyUI's `MiniMaxH3ReferenceToVideo` node uses as a native reference. No training: seconds instead of hours.
 - **Audio** as part of video clips trains well. **Audio-only training is still experimental:** past a point it degrades the video branch.
+- **Pre-Cache** loads only what it needs: no vision tower for text-only prompts, and the audio VAE only after the texts and only for clips or audio (~13 GB of VRAM for the text encoder).
 - fp32 LoRA and optimizer (8-bit optimizers lose the fine facial detail on this model), deterministic sampling across resumes, and a full log in `train_log.txt`.
 
 | Verified starting point | Images | Video clips |
