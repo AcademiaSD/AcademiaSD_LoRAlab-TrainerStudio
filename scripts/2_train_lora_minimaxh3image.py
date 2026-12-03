@@ -137,7 +137,7 @@ DEFAULTS = {
     "preview_size": 0,
     "preview_width": 0,
     "preview_height": 0,
-    "preview_vae_device": "cuda",
+    "preview_vae_device": "cpu",
     # Strength of the LoRA in the previews, like the LoRA strength in ComfyUI. Only the preview:
     # training and the saved LoRAs do not change. Can be changed while training.
     # Fuerza del LoRA en las previews, como en ComfyUI. No cambia el entrenamiento ni los LoRAs.
@@ -889,7 +889,7 @@ def run_preview(model, entries, step, custom=None, index=0):
         finally:
             del image_model
             gc_cuda()
-    vae_device = str(cfg("preview_vae_device") or "cuda").lower()
+    vae_device = str(cfg("preview_vae_device") or "cpu").lower()
     vae = M.load_vae(NF4_DIR, vae_device)
     try:
         image = M.decode_latent(vae, latent)

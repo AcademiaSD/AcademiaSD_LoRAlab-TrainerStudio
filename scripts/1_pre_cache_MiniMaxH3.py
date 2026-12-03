@@ -2006,7 +2006,7 @@ def new_layer_empty(cls, in_features, out_features, bias=False, **kwargs):
     return layer.to_empty(device="cpu")
 
 
-def load_text_encoder_from_nf4(nf4_model_id, original_model_id, full_model=False):
+def load_text_encoder_from_nf4(nf4_model_id, original_model_id, full_model=False, keep_visual=None):
     """Load the Qwen3-VL text encoder from the NF4 export.
     Carga el text encoder Qwen3-VL desde el export NF4.
 
@@ -2025,6 +2025,8 @@ def load_text_encoder_from_nf4(nf4_model_id, original_model_id, full_model=False
     weight. full_model=True yields the COMPLETE model, all 64 layers and the real
     lm_head, which is what generating text (auto-captioning) requires: a
     truncated, headless model cannot emit a single token."""
+    if keep_visual is None:
+        keep_visual = bool(full_model or EDIT_MODE)
     from bitsandbytes.nn import Linear4bit, Params4bit
 
     nf4_te_dir = os.path.join(nf4_model_id, "text_encoder")
@@ -2147,6 +2149,23 @@ def load_text_encoder_from_nf4(nf4_model_id, original_model_id, full_model=False
         DIAG["text_encoder"]["lm_head_stripped_params"] = n
         return n
 
+    def _is_visual_name(name):
+        return name in ("visual", "model.visual") or name.startswith(VISION_ROPE_PREFIXES)
+
+    def _strip_visual(te):
+        if keep_visual:
+            return 0
+        for owner in (getattr(te, "model", None), te):
+            if owner is None:
+                continue
+            vis = getattr(owner, "visual", None)
+            if isinstance(vis, nn.Module) and not isinstance(vis, nn.Identity):
+                n = sum(p.numel() for p in vis.parameters())
+                owner.visual = nn.Identity()
+                DIAG["text_encoder"]["visual_stripped_params"] = n
+                return n
+        return 0
+
     text_encoder = None
     try:
         with torch.device("meta"):
@@ -2165,6 +2184,7 @@ def load_text_encoder_from_nf4(nf4_model_id, original_model_id, full_model=False
     # Quitar la cabeza LM no usada ANTES de cargar nada, para que no se resuelva, no se
     # rellene con ceros y no se suba a la GPU.
     _strip_lm_head(text_encoder)
+    _strip_visual(text_encoder)
 
     # ---- NF4 layers ----
     log_dev("")
@@ -2174,6 +2194,8 @@ def load_text_encoder_from_nf4(nf4_model_id, original_model_id, full_model=False
     t0 = time.time()
 
     for name, info in quantized.items():
+        if not keep_visual and _is_visual_name(name):
+            continue
         filepath = os.path.join(weights_dir, info["file"])
         if not os.path.exists(filepath):
             failed_nf4.append((name, t("file missing")))
@@ -2249,6 +2271,8 @@ def load_text_encoder_from_nf4(nf4_model_id, original_model_id, full_model=False
         log_dev(L("[NF4-TE] Loading {} BF16 layers on CPU...",
                   "[NF4-TE] Cargando {} capas BF16 en CPU...").format(len(unquantized)))
         for name, info in unquantized.items():
+            if not keep_visual and _is_visual_name(name):
+                continue
             filepath = os.path.join(weights_dir, info["file"])
             if not os.path.exists(filepath):
                 continue
@@ -2273,6 +2297,8 @@ def load_text_encoder_from_nf4(nf4_model_id, original_model_id, full_model=False
         log_dev(L("[NF4-TE] Loading {} non-Linear tensors on CPU...",
                   "[NF4-TE] Cargando {} tensores no-Lineales en CPU...").format(len(other_tensors)))
         for tensor_name, tinfo in other_tensors.items():
+            if not keep_visual and _is_visual_name(tensor_name):
+                continue
             filepath = os.path.join(weights_dir, tinfo["file"])
             if not os.path.exists(filepath):
                 continue
@@ -2297,6 +2323,8 @@ def load_text_encoder_from_nf4(nf4_model_id, original_model_id, full_model=False
                 try:
                     with safe_open(os.path.join(weights_dir, fname), framework="pt", device="cpu") as f:
                         for key in f.keys():
+                            if not keep_visual and _is_visual_name(key):
+                                continue
                             tensor = f.get_tensor(key)
                             if tensor.is_floating_point():
                                 tensor = tensor.to(torch.bfloat16)
@@ -2308,6 +2336,8 @@ def load_text_encoder_from_nf4(nf4_model_id, original_model_id, full_model=False
 
     if aliases:
         for alias_name, real_name in aliases.items():
+            if not keep_visual and _is_visual_name(alias_name):
+                continue
             if real_name in state_dict_other:
                 state_dict_other[alias_name] = state_dict_other[real_name]
 
@@ -3017,18 +3047,20 @@ def encode_edit_prompt_minimax(text_encoder, processor, prompt, before_image, de
     torch.cuda.reset_peak_memory_stats()
     inner = getattr(text_encoder, "model", None)
     module = inner if isinstance(inner, nn.Module) else text_encoder
-    if cached is not None:
-        # Phase 1b: the vision tower is in RAM; the forward takes the features of phase 1a.
-        from types import SimpleNamespace
-        feats = SimpleNamespace(pooler_output=(cached["embeds"].to(device),),
-                                deepstack_features=[d.to(device) for d in cached["deepstack"]])
-        module.get_image_features = lambda *a, **k: feats
     # The stack is truncated at layer 50 and its final norm is Identity, so the last hidden state
     # IS hidden_states[50]: asking for all 51 would keep ~0.8 GB of them at 1,600 tokens.
     # El stack esta truncado en la capa 50 sin norm final: el ultimo estado ES hidden_states[50].
     layers = getattr(getattr(module, "language_model", None), "layers", None)
     last_only = layers is not None and len(layers) == TEXT_ENCODER_HIDDEN_LAYER
+    patched_get_image_features = False
     try:
+        if cached is not None:
+            # Phase 1b: the vision tower is in RAM; the forward takes the features of phase 1a.
+            from types import SimpleNamespace
+            feats = SimpleNamespace(pooler_output=(cached["embeds"].to(device),),
+                                    deepstack_features=[d.to(device) for d in cached["deepstack"]])
+            module.get_image_features = lambda *a, **k: feats
+            patched_get_image_features = True
         with torch.inference_mode():
             outputs = module(**inputs, output_hidden_states=not last_only, use_cache=False)
             if last_only:
@@ -3039,7 +3071,7 @@ def encode_edit_prompt_minimax(text_encoder, processor, prompt, before_image, de
                     raise RuntimeError("hidden_states has {} entries, expected {}.".format(len(hidden), TEXT_ENCODER_HIDDEN_LAYER + 1))
                 prompt_embeds = hidden[TEXT_ENCODER_HIDDEN_LAYER]
     finally:
-        if cached is not None:
+        if patched_get_image_features and "get_image_features" in module.__dict__:
             del module.get_image_features
     log_dev("    [TEXT] edit | Picture 1: {} vision tokens + {} prompt tokens | {:.2f}s | peak VRAM {:.2f} GB".format(
         num_image_tokens, len(prompt_ids), time.time() - t0, vram_peak_gb()))
@@ -3516,7 +3548,6 @@ def preprocess_minimaxh3():
         diag_warn(msg)
 
     audio_channels = AUDIO_LATENT_CHANNELS if IMAGE_MODE else read_audio_channels(NF4_MODEL_ID, AUDIO_LATENT_CHANNELS)
-    audio_vae = load_h3_audio_vae(NF4_MODEL_ID) if (WRITE_AUDIO_LATENT and ENCODE_AUDIO) else None
     DIAG["config"]["audio_latent_channels"] = audio_channels
 
     # ==================================================================
@@ -3742,13 +3773,6 @@ def preprocess_minimaxh3():
         log_dev(L(" PHASE 2/2: VIDEO VAE -> LATENTS", " FASE 2/2: VIDEO VAE -> LATENTES"))
     log_dev("=" * 90)
 
-    if IMAGE_MODE:
-        vae = load_h3image_vae()
-    else:
-        vae, _ = load_vaes(NF4_MODEL_ID)
-        force_cuda_or_die(vae, "video VAE", strict_meta=True)
-    torch.cuda.reset_peak_memory_stats()
-
     # Running accumulators for the latent statistics self-test.
     # Acumuladores para el auto-test de estadisticas del latente.
     chan_sum = torch.zeros(24, dtype=torch.float64)
@@ -3756,218 +3780,234 @@ def preprocess_minimaxh3():
     chan_count = 0
     latent_shapes = []
 
-    for idx, filename in enumerate(images, start=1):
-        base = sample_base(filename)
-        video_path = os.path.join(CACHE_DIR, "{}_video_latent.pt".format(base))
-        audio_path = os.path.join(CACHE_DIR, "{}_audio_latent.pt".format(base))
-
-        need_audio = WRITE_AUDIO_LATENT and not os.path.exists(audio_path)
-        ref_path = os.path.join(CACHE_DIR, "{}_ref0_latent.pt".format(base))
-        if not EDIT_MODE and os.path.exists(ref_path):
-            os.remove(ref_path)
-        if (_cache_fresh(video_path, os.path.join(DATASET_PATH, filename)) and not need_audio
-                and (not EDIT_MODE or _cache_fresh(ref_path, os.path.join(DATASET_PATH, EDIT_BEFORE_FILES.get(filename, ""))))):
-            log_dev(L("  [{}/{}] SKIP latents {}",
-                      "  [{}/{}] OMITIR latentes {}").format(idx, len(images), filename))
-            continue
-
-        log_dev("")
-        log_dev("  [{}/{}] {}".format(idx, len(images), filename))
-        t0 = time.time()
-
-        ruta_media = os.path.join(DATASET_PATH, filename)
-
-        if is_video(filename):
-            info = probe_video(ruta_media)
-            if info is None:
-                raise RuntimeError(L("Could not read the clip: {}",
-                                     "No se pudo leer el clip: {}").format(filename))
-            total, vw, vh = info
-            keep = h3_valid_frames(total, NUM_FRAMES)
-            if keep is None:
-                raise RuntimeError(
-                    L("{} has {} frames; the minimum is {}.",
-                      "{} tiene {} fotogramas; el minimo son {}.")
-                    .format(filename, total, H3_BASE_FRAMES))
-
-            bw, bh = bucket_size(vw, vh)
-            log_dev("    " + t("Bucket: {0}x{1} | {2} of {3} frames -> {4} latents", bw, bh, keep, total, h3_latent_frames(keep)))
-            if keep < total:
-                log_dev(L("    Trimming {} -> {} frames (H3 needs 17n+5).",
-                          "    Recortando {} -> {} fotogramas (H3 exige 17n+5).")
-                        .format(total, keep))
-
-            frames_uint8 = read_video_frames(ruta_media, keep, bw, bh)
-            video_latent = encode_clip_latent(vae, frames_uint8)
-            del frames_uint8
-        elif is_audio(filename):
-            # SOLO AUDIO.
-            #
-            # El video no se elimina, se reduce a UN fotograma negro en el bucket
-            # mas pequeno que permite la geometria. El empaquetado tolera V=0
-            # (`if V > 0` en build_minimax_packed_indices), pero esa ausencia se
-            # propaga al latent_shape, al desempaquetado y a las previews, y
-            # arreglar los tres para ahorrar cuatro tokens de 566 no sale a
-            # cuenta. Lo que SI hay que hacer es que esa fila no reciba
-            # gradiente, o el LoRA aprenderia a generar negro: de eso se encarga
-            # el entrenador al ver kind == "audio".
-            #
-            # AUDIO ONLY. Video is not removed but reduced to ONE black frame in
-            # the smallest bucket the geometry allows. The packing tolerates V=0,
-            # but that absence propagates to latent_shape, unpacking and previews,
-            # and fixing all three to save four tokens out of 566 does not pay.
-            # What DOES matter is that the row gets no gradient, or the LoRA would
-            # learn to generate black; the trainer handles that on kind == "audio".
-            dur = audio_duration(ruta_media)
-            keep = audio_frames_for(dur, NUM_FRAMES)
-            if keep is None:
-                raise RuntimeError(L("Could not read the audio: {}",
-                                     "No se pudo leer el audio: {}").format(filename))
-            log_dev("    " + t("Audio: {0:.3f}s -> {1} equivalent frames ({2:.3f}s at 24 fps)", dur, keep, keep / 24.0))
-
-            bw = bh = MULTIPLE
-            negro = Image.new("RGB", (bw, bh), (0, 0, 0))
-            with torch.inference_mode():
-                video_latent = encode_video_latent(vae, negro)
-            del negro
+    vae = None
+    audio_vae = None
+    try:
+        if IMAGE_MODE:
+            vae = load_h3image_vae()
         else:
-            image = Image.open(ruta_media).convert("RGB")
-            bw, bh = bucket_size(image.width, image.height)
-            scale = max(bw / image.width, bh / image.height)
-            image = image.resize((math.ceil(image.width * scale), math.ceil(image.height * scale)),
-                                 Image.LANCZOS)
-            left = (image.width - bw) // 2
-            top = (image.height - bh) // 2
-            image = image.crop((left, top, left + bw, top + bh))
+            vae, _ = load_vaes(NF4_MODEL_ID)
+            force_cuda_or_die(vae, "video VAE", strict_meta=True)
+        if WRITE_AUDIO_LATENT and ENCODE_AUDIO and any(is_video(f) or is_audio(f) for f in images):
+            audio_vae = load_h3_audio_vae(NF4_MODEL_ID)
+        torch.cuda.reset_peak_memory_stats()
 
-            log_dev("    Bucket: {}x{}".format(bw, bh))
+        for idx, filename in enumerate(images, start=1):
+            base = sample_base(filename)
+            video_path = os.path.join(CACHE_DIR, "{}_video_latent.pt".format(base))
+            audio_path = os.path.join(CACHE_DIR, "{}_audio_latent.pt".format(base))
 
-            with torch.inference_mode():
-                video_latent = encode_h3image_latent(vae, image) if IMAGE_MODE else encode_video_latent(vae, image)
-            if EDIT_MODE:
-                before = Image.open(os.path.join(DATASET_PATH, EDIT_BEFORE_FILES[filename])).convert("RGB")
-                before = edit_reference_image(before, bw, bh)
+            need_audio = WRITE_AUDIO_LATENT and not os.path.exists(audio_path)
+            ref_path = os.path.join(CACHE_DIR, "{}_ref0_latent.pt".format(base))
+            if not EDIT_MODE and os.path.exists(ref_path):
+                os.remove(ref_path)
+            if (_cache_fresh(video_path, os.path.join(DATASET_PATH, filename)) and not need_audio
+                    and (not EDIT_MODE or _cache_fresh(ref_path, os.path.join(DATASET_PATH, EDIT_BEFORE_FILES.get(filename, ""))))):
+                log_dev(L("  [{}/{}] SKIP latents {}",
+                          "  [{}/{}] OMITIR latentes {}").format(idx, len(images), filename))
+                continue
+
+            log_dev("")
+            log_dev("  [{}/{}] {}".format(idx, len(images), filename))
+            t0 = time.time()
+
+            ruta_media = os.path.join(DATASET_PATH, filename)
+
+            if is_video(filename):
+                info = probe_video(ruta_media)
+                if info is None:
+                    raise RuntimeError(L("Could not read the clip: {}",
+                                         "No se pudo leer el clip: {}").format(filename))
+                total, vw, vh = info
+                keep = h3_valid_frames(total, NUM_FRAMES)
+                if keep is None:
+                    raise RuntimeError(
+                        L("{} has {} frames; the minimum is {}.",
+                          "{} tiene {} fotogramas; el minimo son {}.")
+                        .format(filename, total, H3_BASE_FRAMES))
+
+                bw, bh = bucket_size(vw, vh)
+                log_dev("    " + t("Bucket: {0}x{1} | {2} of {3} frames -> {4} latents", bw, bh, keep, total, h3_latent_frames(keep)))
+                if keep < total:
+                    log_dev(L("    Trimming {} -> {} frames (H3 needs 17n+5).",
+                              "    Recortando {} -> {} fotogramas (H3 exige 17n+5).")
+                            .format(total, keep))
+
+                frames_uint8 = read_video_frames(ruta_media, keep, bw, bh)
+                video_latent = encode_clip_latent(vae, frames_uint8)
+                del frames_uint8
+            elif is_audio(filename):
+                # SOLO AUDIO.
+                #
+                # El video no se elimina, se reduce a UN fotograma negro en el bucket
+                # mas pequeno que permite la geometria. El empaquetado tolera V=0
+                # (`if V > 0` en build_minimax_packed_indices), pero esa ausencia se
+                # propaga al latent_shape, al desempaquetado y a las previews, y
+                # arreglar los tres para ahorrar cuatro tokens de 566 no sale a
+                # cuenta. Lo que SI hay que hacer es que esa fila no reciba
+                # gradiente, o el LoRA aprenderia a generar negro: de eso se encarga
+                # el entrenador al ver kind == "audio".
+                #
+                # AUDIO ONLY. Video is not removed but reduced to ONE black frame in
+                # the smallest bucket the geometry allows. The packing tolerates V=0,
+                # but that absence propagates to latent_shape, unpacking and previews,
+                # and fixing all three to save four tokens out of 566 does not pay.
+                # What DOES matter is that the row gets no gradient, or the LoRA would
+                # learn to generate black; the trainer handles that on kind == "audio".
+                dur = audio_duration(ruta_media)
+                keep = audio_frames_for(dur, NUM_FRAMES)
+                if keep is None:
+                    raise RuntimeError(L("Could not read the audio: {}",
+                                         "No se pudo leer el audio: {}").format(filename))
+                log_dev("    " + t("Audio: {0:.3f}s -> {1} equivalent frames ({2:.3f}s at 24 fps)", dur, keep, keep / 24.0))
+
+                bw = bh = MULTIPLE
+                negro = Image.new("RGB", (bw, bh), (0, 0, 0))
                 with torch.inference_mode():
-                    ref_latent = encode_h3image_latent(vae, before)
-                torch.save(ref_latent, ref_path)
-                log_dev("    Reference: {} -> {}x{} | latent {}".format(
-                    EDIT_BEFORE_FILES[filename], before.width, before.height, tuple(ref_latent.shape)))
-                del before, ref_latent
+                    video_latent = encode_video_latent(vae, negro)
+                del negro
+            else:
+                image = Image.open(ruta_media).convert("RGB")
+                bw, bh = bucket_size(image.width, image.height)
+                scale = max(bw / image.width, bh / image.height)
+                image = image.resize((math.ceil(image.width * scale), math.ceil(image.height * scale)),
+                                     Image.LANCZOS)
+                left = (image.width - bw) // 2
+                top = (image.height - bh) // 2
+                image = image.crop((left, top, left + bw, top + bh))
 
-        torch.save(video_latent, video_path)
+                log_dev("    Bucket: {}x{}".format(bw, bh))
 
-        lat = video_latent.float()
-        latent_shapes.append(list(video_latent.shape))
-        # [B,24,1,h,w] -> per-channel accumulation / acumulacion por canal
-        flat = lat.reshape(lat.shape[0], lat.shape[1], -1)
-        chan_sum += flat.sum(dim=(0, 2)).double()
-        chan_sqsum += (flat ** 2).sum(dim=(0, 2)).double()
-        chan_count += flat.shape[0] * flat.shape[2]
+                with torch.inference_mode():
+                    video_latent = encode_h3image_latent(vae, image) if IMAGE_MODE else encode_video_latent(vae, image)
+                if EDIT_MODE:
+                    before = Image.open(os.path.join(DATASET_PATH, EDIT_BEFORE_FILES[filename])).convert("RGB")
+                    before = edit_reference_image(before, bw, bh)
+                    with torch.inference_mode():
+                        ref_latent = encode_h3image_latent(vae, before)
+                    torch.save(ref_latent, ref_path)
+                    log_dev("    Reference: {} -> {}x{} | latent {}".format(
+                        EDIT_BEFORE_FILES[filename], before.width, before.height, tuple(ref_latent.shape)))
+                    del before, ref_latent
 
-        log_dev(L("    Video latent: {}  mean={:.4f} std={:.4f}   [expected mean~0 std~1]",
-                  "    Latente video: {}  media={:.4f} std={:.4f}   [esperado media~0 std~1]")
-                .format(tuple(video_latent.shape), float(lat.mean()), float(lat.std())))
+            torch.save(video_latent, video_path)
 
-        if WRITE_AUDIO_LATENT:
-            audio_latent = None
-            es_audio = is_audio(filename)
-            fps_real = probe_fps(ruta_media) if is_video(filename) else None
-            fps_ok = es_audio or (fps_real is not None and abs(fps_real - FRAME_RATE) < 0.05)
-            if is_video(filename) and audio_vae is not None and not fps_ok:
-                # Sin 24 fps el audio y la imagen cubren tramos de tiempo
-                # distintos: `keep` fotogramas a 30 fps son 4,1 s de sonido que el
-                # modelo reproducira en 5,2. Antes que escribir un latente
-                # desincronizado en silencio, se avisa y se deja el relleno.
-                # Without 24 fps, picture and sound cover different spans: `keep`
-                # frames at 30 fps are 4.1 s of audio the model will play over
-                # 5.2. Rather than silently writing a desynced latent, warn and
-                # leave the placeholder.
-                log_dev(L("    Clip at {} fps, not {}: audio skipped. Run Prepare clips first.",
-                          "    Clip a {} fps, no {}: audio omitido. Pasa antes Prepare clips.")
-                        .format("?" if fps_real is None else round(fps_real, 2), FRAME_RATE))
-            if audio_vae is not None and (is_video(filename) or es_audio) and fps_ok:
-                pcm = read_audio_pcm(ruta_media, keep, FRAME_RATE)
-                if pcm is not None:
-                    audio_latent = encode_audio_latent(audio_vae, pcm)
-                    log_dev(L("    Audio latent: {}  mean={:.4f} std={:.4f}   [{} latents/channel]",
-                              "    Latente audio: {}  media={:.4f} std={:.4f}   [{} latentes/canal]")
-                            .format(tuple(audio_latent.shape), float(audio_latent.float().mean()),
-                                    float(audio_latent.float().std()), audio_latent.shape[2] // 2))
-                    del pcm
-                else:
-                    log_dev(L("    No audio track: writing silence, this clip trains picture only.",
-                              "    Sin pista de audio: se escribe silencio, este clip solo entrena imagen."))
-            if audio_latent is None:
-                audio_latent = make_audio_latent(audio_channels)
-            forma_audio = list(audio_latent.shape)
-            torch.save(audio_latent, audio_path)
-            del audio_latent
+            lat = video_latent.float()
+            latent_shapes.append(list(video_latent.shape))
+            # [B,24,1,h,w] -> per-channel accumulation / acumulacion por canal
+            flat = lat.reshape(lat.shape[0], lat.shape[1], -1)
+            chan_sum += flat.sum(dim=(0, 2)).double()
+            chan_sqsum += (flat ** 2).sum(dim=(0, 2)).double()
+            chan_count += flat.shape[0] * flat.shape[2]
 
-        prompt, _ = read_prompt(base)
-        prompt_structure = None
-        struct_path = os.path.join(CACHE_DIR, "{}_prompt_structure.json".format(base))
-        if os.path.exists(struct_path):
-            with open(struct_path, "r", encoding="utf-8") as f:
-                prompt_structure = json.load(f)
+            log_dev(L("    Video latent: {}  mean={:.4f} std={:.4f}   [expected mean~0 std~1]",
+                      "    Latente video: {}  media={:.4f} std={:.4f}   [esperado media~0 std~1]")
+                    .format(tuple(video_latent.shape), float(lat.mean()), float(lat.std())))
 
-        atomic_json(
-            {
-                "filename": filename,
-                "width": bw,
-                "height": bh,
-                # FIX: the encoded latent has exactly ONE frame. The old value (17) desynced
-                # any geometry the trainer derives from it.
-                # FIX: el latente codificado tiene exactamente UN frame. El valor antiguo (17)
-                # desincronizaba cualquier geometria que el trainer derive de el.
-                "num_frames": 1,
-                "num_frames_pixels": 1,
-                "num_frames_config": NUM_FRAMES,
-                "vae": "minimaxh3image" if IMAGE_MODE else "minimaxh3video",
-                "frame_rate": FRAME_RATE,
-                "prompt": prompt,
-                "video_latent": os.path.basename(video_path),
-                "audio_latent": os.path.basename(audio_path) if WRITE_AUDIO_LATENT else None,
-                "latent_shape": list(video_latent.shape),
-                # Forma del latente de AUDIO, [1, 32, filas]. Se guarda porque el
-                # plan de VRAM del entrenador necesita contar esas filas: con
-                # audio la secuencia crece un 31% y repartir bloques como si no
-                # existiera lleva directo al OOM. Un relleno de silencio son 1-2
-                # filas, o sea que el plan tambien acierta cuando no hay audio.
-                # AUDIO latent shape, [1, 32, rows]. Recorded because the trainer's
-                # VRAM plan has to count those rows: with audio the sequence grows
-                # 31%, and handing out blocks as if it were not there leads
-                # straight to an OOM. A silent placeholder is 1-2 rows, so the plan
-                # is right in that case too.
-                "audio_latent_shape": (forma_audio if WRITE_AUDIO_LATENT else None),
-                # Fotogramas de PIXEL que se cachearon: 1 en una imagen, 17n+5 en
-                # un clip. El entrenador lo necesita para calcular las filas de
-                # audio, que dependen de la duracion y no del numero de latentes.
-                # PIXEL frames cached: 1 for an image, 17n+5 for a clip. The
-                # trainer needs it to size the audio rows, which depend on the
-                # duration and not on the latent count.
-                "num_frames": int(video_latent.shape[2] and
-                                  (h3_pixel_frames(video_latent.shape[2])
-                                   if video_latent.shape[2] > 1 else 1)),
-                "kind": ("audio" if is_audio(filename)
-                         else ("video" if is_video(filename) else ("edit" if EDIT_MODE else "image"))),
-                "reference": EDIT_BEFORE_FILES.get(filename) if EDIT_MODE else None,
-                "prompt_structure": prompt_structure,
-            },
-            os.path.join(CACHE_DIR, "{}_info.json".format(base)),
-        )
+            if WRITE_AUDIO_LATENT:
+                audio_latent = None
+                es_audio = is_audio(filename)
+                fps_real = probe_fps(ruta_media) if is_video(filename) else None
+                fps_ok = es_audio or (fps_real is not None and abs(fps_real - FRAME_RATE) < 0.05)
+                if is_video(filename) and audio_vae is not None and not fps_ok:
+                    # Sin 24 fps el audio y la imagen cubren tramos de tiempo
+                    # distintos: `keep` fotogramas a 30 fps son 4,1 s de sonido que el
+                    # modelo reproducira en 5,2. Antes que escribir un latente
+                    # desincronizado en silencio, se avisa y se deja el relleno.
+                    # Without 24 fps, picture and sound cover different spans: `keep`
+                    # frames at 30 fps are 4.1 s of audio the model will play over
+                    # 5.2. Rather than silently writing a desynced latent, warn and
+                    # leave the placeholder.
+                    log_dev(L("    Clip at {} fps, not {}: audio skipped. Run Prepare clips first.",
+                              "    Clip a {} fps, no {}: audio omitido. Pasa antes Prepare clips.")
+                            .format("?" if fps_real is None else round(fps_real, 2), FRAME_RATE))
+                if audio_vae is not None and (is_video(filename) or es_audio) and fps_ok:
+                    pcm = read_audio_pcm(ruta_media, keep, FRAME_RATE)
+                    if pcm is not None:
+                        audio_latent = encode_audio_latent(audio_vae, pcm)
+                        log_dev(L("    Audio latent: {}  mean={:.4f} std={:.4f}   [{} latents/channel]",
+                                  "    Latente audio: {}  media={:.4f} std={:.4f}   [{} latentes/canal]")
+                                .format(tuple(audio_latent.shape), float(audio_latent.float().mean()),
+                                        float(audio_latent.float().std()), audio_latent.shape[2] // 2))
+                        del pcm
+                    else:
+                        log_dev(L("    No audio track: writing silence, this clip trains picture only.",
+                                  "    Sin pista de audio: se escribe silencio, este clip solo entrena imagen."))
+                if audio_latent is None:
+                    audio_latent = make_audio_latent(audio_channels)
+                forma_audio = list(audio_latent.shape)
+                torch.save(audio_latent, audio_path)
+                del audio_latent
 
-        partial = os.path.join(CACHE_DIR, "{}_info_partial.json".format(base))
-        if os.path.exists(partial):
-            try:
-                os.remove(partial)
-            except Exception:
-                pass
+            prompt, _ = read_prompt(base)
+            prompt_structure = None
+            struct_path = os.path.join(CACHE_DIR, "{}_prompt_structure.json".format(base))
+            if os.path.exists(struct_path):
+                with open(struct_path, "r", encoding="utf-8") as f:
+                    prompt_structure = json.load(f)
 
-        log_dev(L("    Latents time: {:.2f}s | peak VRAM: {:.2f} GB",
-                  "    Tiempo latentes: {:.2f}s | VRAM pico: {:.2f} GB")
-                .format(time.time() - t0, vram_peak_gb()))
+            atomic_json(
+                {
+                    "filename": filename,
+                    "width": bw,
+                    "height": bh,
+                    # FIX: the encoded latent has exactly ONE frame. The old value (17) desynced
+                    # any geometry the trainer derives from it.
+                    # FIX: el latente codificado tiene exactamente UN frame. El valor antiguo (17)
+                    # desincronizaba cualquier geometria que el trainer derive de el.
+                    "num_frames": 1,
+                    "num_frames_pixels": 1,
+                    "num_frames_config": NUM_FRAMES,
+                    "vae": "minimaxh3image" if IMAGE_MODE else "minimaxh3video",
+                    "frame_rate": FRAME_RATE,
+                    "prompt": prompt,
+                    "video_latent": os.path.basename(video_path),
+                    "audio_latent": os.path.basename(audio_path) if WRITE_AUDIO_LATENT else None,
+                    "latent_shape": list(video_latent.shape),
+                    # Forma del latente de AUDIO, [1, 32, filas]. Se guarda porque el
+                    # plan de VRAM del entrenador necesita contar esas filas: con
+                    # audio la secuencia crece un 31% y repartir bloques como si no
+                    # existiera lleva directo al OOM. Un relleno de silencio son 1-2
+                    # filas, o sea que el plan tambien acierta cuando no hay audio.
+                    # AUDIO latent shape, [1, 32, rows]. Recorded because the trainer's
+                    # VRAM plan has to count those rows: with audio the sequence grows
+                    # 31%, and handing out blocks as if it were not there leads
+                    # straight to an OOM. A silent placeholder is 1-2 rows, so the plan
+                    # is right in that case too.
+                    "audio_latent_shape": (forma_audio if WRITE_AUDIO_LATENT else None),
+                    # Fotogramas de PIXEL que se cachearon: 1 en una imagen, 17n+5 en
+                    # un clip. El entrenador lo necesita para calcular las filas de
+                    # audio, que dependen de la duracion y no del numero de latentes.
+                    # PIXEL frames cached: 1 for an image, 17n+5 for a clip. The
+                    # trainer needs it to size the audio rows, which depend on the
+                    # duration and not on the latent count.
+                    "num_frames": int(video_latent.shape[2] and
+                                      (h3_pixel_frames(video_latent.shape[2])
+                                       if video_latent.shape[2] > 1 else 1)),
+                    "kind": ("audio" if is_audio(filename)
+                             else ("video" if is_video(filename) else ("edit" if EDIT_MODE else "image"))),
+                    "reference": EDIT_BEFORE_FILES.get(filename) if EDIT_MODE else None,
+                    "prompt_structure": prompt_structure,
+                },
+                os.path.join(CACHE_DIR, "{}_info.json".format(base)),
+            )
 
-        del video_latent, lat, flat
+            partial = os.path.join(CACHE_DIR, "{}_info_partial.json".format(base))
+            if os.path.exists(partial):
+                try:
+                    os.remove(partial)
+                except Exception:
+                    pass
+
+            log_dev(L("    Latents time: {:.2f}s | peak VRAM: {:.2f} GB",
+                      "    Tiempo latentes: {:.2f}s | VRAM pico: {:.2f} GB")
+                    .format(time.time() - t0, vram_peak_gb()))
+
+            del video_latent, lat, flat
+            gc_cuda()
+    finally:
+        vae = None
+        audio_vae = None
         gc_cuda()
 
     # ---------- latent statistics self-test ----------
@@ -4069,9 +4109,6 @@ def preprocess_minimaxh3():
                  "or skip the audio stream entirely."),
     }
     atomic_json(cache_info, os.path.join(CACHE_DIR, "cache_info.json"))
-
-    del vae
-    gc_cuda()
 
     DIAG["generated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     DIAG["elapsed_minutes"] = round((time.time() - total_start) / 60.0, 2)
