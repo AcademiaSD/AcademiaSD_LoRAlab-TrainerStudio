@@ -15,6 +15,10 @@
 
 What was added, newest first. Each entry links to its commit.
 
+**2026-12-03**
+
+- **Ideogram 4 previews with CFG fit in 16 GB** — with the **Auto** profile on a 16 GB card, a CFG preview put the unconditional transformer on the GPU next to the whole training model and reached 15.2 GB, at the edge of the card. Now, when less than 9.5 GB is free, the training's blocks wait in RAM during the preview and the unconditional transformer comes to the GPU block by block, as with the smaller profiles: 11.2 GB at 1024², just as fast. The VAE also goes back to RAM if the decode fails. By [@Synergyart](https://github.com/Synergyart) ([details](#ideogram-4--image-loras)) [`735324e`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/735324e) ([#100](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/100))
+
 **2026-12-02**
 
 - **LTX-2.3 Pre-Cache in half the VRAM and time** — the token table of the Gemma 3 text encoder (~1.9 GB) stays in RAM, and the VAE only goes to the GPU after the texts, once the text encoder is gone: the peak drops from 12.3 to 7.3 GB and 14 images take 46 s instead of 91 s, with the same text embeddings. Previews load only the VAE instead of the whole pipeline (4.8 GB of RAM instead of 17.5 GB), and if the VAE runs out of VRAM they retry in BF16 and then in tiles. Also: the Pre-Cache no longer fails to start without a project name. By [@Synergyart](https://github.com/Synergyart) ([details](#ltx-23--character-and-style-loras-for-the-ltx-video-model)) [`67b04fd`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/67b04fd) ([#99](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/99))
@@ -1035,7 +1039,7 @@ The official image-edit task works at 1024: 512 and 768 are out of its distribut
 - Trains on the official **Ideogram 4 NF4** release (9.3B, diffusers). It is a single-stream transformer: text and image tokens share one sequence.
 - **Captioner:** Qwen3-VL-8B NF4 (the same model as Ideogram's text encoder) writes Ideogram's native JSON caption with a **bounding box for every subject, object and piece of text** — the format Ideogram 4.5 and FLUX.3 Image will also use. A second **OCR pass** reads every sign with its box (in one pass the model misses many texts in busy scenes). **JSON detailed** also boxes each part of every person or animal (face, nose, ears, hands, legs...), each garment and accessory, for edit LoRAs. Captions are saved in the official format (key order, `[y1, x1, y2, x2]` boxes in 0–1000, no repeated elements) with the trigger word at the start of the description. **Natural language** is also available.
 - **Use JSON for captions and preview prompts.** Ideogram 4 depends on its JSON format: in our tests a short plain prompt ("a woman with blonde hair in a green sweater reading in a library") gave odd crops or was blocked, while the same scene written as a JSON caption came out right. For the custom preview prompt, copy a caption from the dataset and edit it.
-- **Previews:** 28 steps / CFG 7 with the last 3 steps at CFG 3, as in the official pipeline. Ideogram's guidance uses a second, **unconditional transformer** (4.3 GB): it is loaded only for the previews and moved to the GPU while each one runs, so with the **Auto** profile previews with CFG need ~15 GB at 1024². With a smaller **VRAM Profile** its blocks come to the GPU one by one too, and the training's blocks wait in RAM during the preview. **Preview Size** as in Z-Image.
+- **Previews:** 28 steps / CFG 7 with the last 3 steps at CFG 3, as in the official pipeline. Ideogram's guidance uses a second, **unconditional transformer** (4.3 GB): it is loaded only for the previews and moved to the GPU while each one runs, with less than 9.5 GB free (a 16 GB card with the **Auto** profile, or a smaller **VRAM Profile**) its blocks come to the GPU one by one and the training's blocks wait in RAM during the preview, so previews with CFG stay at ~11 GB at 1024² on a 16 GB card. **Preview Size** as in Z-Image.
 - **Built-in safety filter:** Ideogram 4 was trained to output a grey "Image blocked by safety filter" image for some prompts (for example a woman at the beach). It is the model itself, not the trainer, and its license forbids circumventing it: change the preview prompt if it happens.
 - **LoRA Targets:** *Blocks* (attention + MLP of the 34 blocks, default) or *All*. The LoRA is exported with ComfyUI's own layer names (q, k and v merged into `attention.qkv`), so ComfyUI loads it directly.
 - **From 8 GB of VRAM:** **VRAM Profile**, **Resident Blocks**, **Block Swap Storage** and **RAM Limit**, as in [FLUX.2 Klein 9B](#flux2-klein-9b--image-and-edit-loras): the blocks that do not fit wait in RAM or on disk and come to the GPU just in time. Measured with the 8 GB profile at 1024² (rank 16): 7.5 s/step and 6.4 GB of peak VRAM with a CFG preview, against 6.5 s/step with everything in VRAM.
@@ -1048,7 +1052,7 @@ The official image-edit task works at 1024: 512 and 768 are out of its distribut
 | Learning rate | 3e-4 |
 | Steps | 1,000 (14 images): the likeness shows from ~500 |
 | LoRA strength in ComfyUI | 1.0 |
-| Speed and VRAM, **Auto** profile | ~5.7 s/step (~1 h 35 min for 1,000 steps plus previews) and ~10 GB at 1024²; ~15 GB during previews with CFG |
+| Speed and VRAM, **Auto** profile | ~5.7 s/step (~1 h 35 min for 1,000 steps plus previews) and ~10 GB at 1024²; ~11 GB during previews with CFG on a 16 GB card |
 
 ### SDXL — Base, Pony, Illustrious, NoobAI, Juggernaut, RealVis or your own checkpoint
 
