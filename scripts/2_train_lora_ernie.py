@@ -20,6 +20,7 @@ import xy_grid
 import output_preservation
 import subject_masks
 import settings_limits
+import dataset_sampler
 
 # La barra de progreso comparte los caracteres visuales del entrenador Klein. Fuerza UTF-8
 # también cuando Python se lanza desde una consola Windows con codepage cp1252.
@@ -254,6 +255,7 @@ def main():
     metrics=training_metrics.MetricsLog(OUT,start_step)
     # Rejilla XY final: instantáneas del LoRA en los pasos de sus filas (xy_grid.py).
     grid=xy_grid.XYGrid(OUT,CONFIG,cfg); grid.begin(start_step)
+    sampler=dataset_sampler.BucketEpochSampler(buckets,BATCH)
     while step<STEPS:
         # Read GUI-saved settings at each step. Structural options stay fixed until resume.
         try:
@@ -267,7 +269,7 @@ def main():
                 preview_prompts.live_update(PREVIEW_PROMPTS,fresh,changed)
                 if changed: print("\n[LIVE] Settings reloaded: " + " | ".join(changed),flush=True)
         except (OSError,ValueError,TypeError): pass
-        tic=time.time(); size=random.choice(list(buckets)); names=[random.choice(buckets[size]) for _ in range(BATCH)]
+        tic=time.time(); size,names=sampler.next_batch()
         z=torch.cat([cache[n][0] for n in names]).to("cuda",non_blocking=True); embeds=[cache[n][1] for n in names]
         text,lens=pad_text(embeds,"cuda"); b=z.shape[0]; sigma=sample_sigma(b); noise=torch.randn_like(z); se=sigma.view(b,1,1,1)
         noisy=((1-se)*z+se*noise).to(COMPUTE_DTYPE); target=noise-z; timestep=(sigma*1000).to(COMPUTE_DTYPE)

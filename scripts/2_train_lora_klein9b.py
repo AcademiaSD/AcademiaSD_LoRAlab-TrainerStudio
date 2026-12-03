@@ -39,6 +39,7 @@ import preview_prompts
 import xy_grid
 import output_preservation
 import subject_masks
+import dataset_sampler
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -1172,6 +1173,7 @@ def train_klein9b():
             H, W = max(1, round(H * s)), max(1, round(W * s))
         run_preview(model, scheduler, sample, neg, (H, W), step)
 
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -1192,8 +1194,7 @@ def train_klein9b():
 
             t0 = time.time()
 
-            size = random.choice(list(buckets))
-            names = [random.choice(buckets[size]) for _ in range(BATCH_SIZE)]
+            size, names = sampler.next_batch()
             latents = torch.cat([cache_data[n]["lat"] for n in names]).to("cuda", non_blocking=True)
             # Todos los prompts miden 512 tokens (relleno incluido): se apilan sin máscara.
             embeds = torch.cat([cache_data[n]["emb"] for n in names]).to("cuda", non_blocking=True)

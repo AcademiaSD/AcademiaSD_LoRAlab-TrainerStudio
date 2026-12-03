@@ -39,6 +39,7 @@ import preview_prompts
 import xy_grid
 import output_preservation
 import subject_masks
+import dataset_sampler
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -746,6 +747,7 @@ def train_sdxl():
             H, W = max(8, round(H * s / 8) * 8), max(8, round(W * s / 8) * 8)
         run_preview(model, cache_data[p_name], neg, pad_emb, (H, W), step)
 
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
     step = start_step
     try:
         while step < TOTAL_STEPS:
@@ -765,8 +767,7 @@ def train_sdxl():
 
             t0 = time.time()
 
-            size = random.choice(list(buckets))
-            names = [random.choice(buckets[size]) for _ in range(BATCH_SIZE)]
+            size, names = sampler.next_batch()
             latents = torch.stack([cache_data[n]["lat"] for n in names]).to("cuda", torch.float32)
             emb = pad_text([cache_data[n]["emb"] for n in names], pad_emb).to("cuda", COMPUTE_DTYPE)
             pooled = torch.stack([cache_data[n]["pooled"] for n in names]).to("cuda", COMPUTE_DTYPE)

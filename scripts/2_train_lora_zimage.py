@@ -40,6 +40,7 @@ import preview_prompts
 import xy_grid
 import output_preservation
 import subject_masks
+import dataset_sampler
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -920,6 +921,7 @@ def train_zimage():
 
     reload_live_settings()
     metrics = training_metrics.MetricsLog(OUTPUT_DIR, start_step)
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -940,8 +942,7 @@ def train_zimage():
 
             t0 = time.time()
 
-            size = random.choice(list(buckets))
-            names = [random.choice(buckets[size]) for _ in range(BATCH_SIZE)]
+            size, names = sampler.next_batch()
             latents = torch.cat([cache_data[n]["lat"] for n in names]).to("cuda", non_blocking=True).float()
             embeds = [cache_data[n]["emb"].to("cuda", non_blocking=True) for n in names]
 

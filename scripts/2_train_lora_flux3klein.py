@@ -42,6 +42,7 @@ import preview_prompts
 import xy_grid
 import output_preservation
 import subject_masks
+import dataset_sampler
 
 # FLUX.3 hace las normas q/k en FP32 a propósito (como BFL): torch avisa de que no usa el kernel fusionado.
 warnings.filterwarnings("ignore", message="Mismatch dtype between input and weight")
@@ -963,6 +964,7 @@ def train_flux3klein():
             H, W = max(1, round(H * s)), max(1, round(W * s))
         run_preview(model, scheduler, sample, neg, (H, W), step)
 
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -983,8 +985,7 @@ def train_flux3klein():
 
             t0 = time.time()
 
-            size = random.choice(list(buckets))
-            names = [random.choice(buckets[size]) for _ in range(BATCH_SIZE)]
+            size, names = sampler.next_batch()
             latents = torch.cat([cache_data[n]["lat"] for n in names]).to("cuda", non_blocking=True)
             embeds = stack_embeds([cache_data[n]["emb"] for n in names])
 

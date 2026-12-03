@@ -72,6 +72,7 @@ from project_layout import resolve_cache_dir, resolve_model_dir, resolve_output_
 import lora_options
 import training_metrics
 import preview_prompts
+import dataset_sampler
 
 STEP_WORD = t("Step")
 
@@ -1177,6 +1178,7 @@ def train_stage(stage, base):
                    n=len(SAMPLES), s=stage.upper()))
     reload_live_settings()
     metrics = training_metrics.MetricsLog(OUTPUT_DIR, start_step, f"metrics_{stage}.jsonl")
+    sampler = dataset_sampler.BucketEpochSampler(buckets, batch_size=1)
     step = start_step
     try:
         while step < TOTAL_STEPS:
@@ -1191,7 +1193,8 @@ def train_stage(stage, base):
                     break
 
             t0 = time.time()
-            name = random.choice(buckets[random.choice(list(buckets))])
+            _, names = sampler.next_batch()
+            name = names[0]
             info = SAMPLES[name]
 
             if stage == "nar":
