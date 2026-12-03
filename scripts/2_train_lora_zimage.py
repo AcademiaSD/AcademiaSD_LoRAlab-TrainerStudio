@@ -80,6 +80,7 @@ DEFAULTS = {
     "max_grad_norm": 1.0,
     "save_every": 50,
     "seed": 42,
+    "preview_seed": -1,
     "timestep_sampling": "shift",
     "train_shift": 3.0,
     "preview_every": 0,
@@ -150,6 +151,7 @@ LR                = lora_options.optimizer_lr(OPTIMIZER, LR)
 MAX_GRAD_NORM     = cfg.get("max_grad_norm",     DEFAULTS["max_grad_norm"])
 SAVE_EVERY        = cfg.get("save_every",        DEFAULTS["save_every"])
 SEED              = cfg.get("seed",              DEFAULTS["seed"])
+PREVIEW_SEED      = int(cfg.get("preview_seed") if cfg.get("preview_seed") is not None else DEFAULTS["preview_seed"])
 TIMESTEP_SAMPLING = cfg.get("timestep_sampling", DEFAULTS["timestep_sampling"])
 TRAIN_SHIFT       = cfg.get("train_shift",       DEFAULTS["train_shift"])
 PREVIEW_EVERY     = int(cfg.get("preview_every", DEFAULTS["preview_every"]) or 0)   # null (campo vacío) = 0, sin previews
@@ -195,6 +197,7 @@ print(f"  {'Timesteps / Shift':<22}: {TIMESTEP_SAMPLING} / {TRAIN_SHIFT}")
 print(f"  {t('Preview'):<22}: {t('Mode')}={PREVIEW_CAPTION_MODE} | Prompt='{PREVIEW_CUSTOM_PROMPT}'")
 print(f"  {t('Preview Every'):<22}: {PREVIEW_EVERY} | {t('Preview Steps')} {PREVIEW_STEPS} | CFG {PREVIEW_CFG} | {t('Preview Size')} {PREVIEW_SIZE or t('Training')}")
 print(f"  {t('Seed'):<22}: {SEED} ({t('random') if SEED <= 0 else t('fixed')})")
+print(f"  {t('Preview Seed'):<22}: {PREVIEW_SEED if PREVIEW_SEED > 0 else t('(uses seed)')}")
 print(f"  {'Turbo LoRA':<22}: {t('ON (strength {s})', s=TURBO_LORA_STRENGTH) if USE_TURBO else t('OFF')}")
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -531,7 +534,7 @@ def apply_turbo_lora(model):
 
 
 def run_preview(model, scheduler, embed, neg, size, step, index=0, prompt=""):
-    actual_seed = random.randint(1, 2147483647) if SEED <= 0 else SEED
+    actual_seed = PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647))
     print("  ↳ " + t("Preview seed used: {seed}", seed=actual_seed))
     img = render_image(model, scheduler, embed, neg, size, actual_seed)
     # El prompt va dentro del PNG: la galería lo enseña al abrir la preview.
@@ -619,7 +622,7 @@ def reload_live_settings():
     carpetas se fijan al arrancar y siguen necesitando Stop -> Resume.
     """
     global _live_mtime, TOTAL_STEPS, SAVE_EVERY, LR, MAX_GRAD_NORM
-    global PREVIEW_EVERY, PREVIEW_STEPS, PREVIEW_CFG, PREVIEW_SIZE, PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM_PROMPT, SEED
+    global PREVIEW_EVERY, PREVIEW_STEPS, PREVIEW_CFG, PREVIEW_SIZE, PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM_PROMPT, PREVIEW_SEED
     global USE_TURBO, TURBO_LORA_STRENGTH
 
     try:
@@ -665,7 +668,7 @@ def reload_live_settings():
     PREVIEW_CUSTOM_PROMPT = fresh("preview_custom_prompt", lambda v: str(v).strip(), PREVIEW_CUSTOM_PROMPT)
     USE_TURBO             = fresh("use_turbo",             bool,  USE_TURBO)
     TURBO_LORA_STRENGTH   = fresh("turbo_lora_strength",   float, TURBO_LORA_STRENGTH)
-    SEED                  = fresh("seed",                  int,   SEED)  # solo previews
+    PREVIEW_SEED          = fresh("preview_seed",          int,   PREVIEW_SEED)
     preview_prompts.live_update(PREVIEW_PROMPTS, raw, changes)
     return changes
 
@@ -1036,7 +1039,7 @@ def train_zimage():
         first = all_preview_names[0]
         grid_prompts = [(preview_prompts.dataset_caption(cfg, first, TRIGGER_WORD), cache_data[first]["emb"],
                          preview_size(cache_data[first]["lat"]))]
-    grid_seed = random.randint(1, 2147483647) if SEED <= 0 else SEED
+    grid_seed = PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647))
     grid.run(model, final_step, grid_prompts,
              lambda emb, size, seed: render_image(model, scheduler, emb, neg, size, seed), grid_seed)
 

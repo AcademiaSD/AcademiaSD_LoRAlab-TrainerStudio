@@ -83,6 +83,7 @@ DEFAULTS = {
     "max_grad_norm": 1.0,
     "save_every": 100,
     "seed": 42,
+    "preview_seed": -1,
     "timestep_sampling": "shift",
     "train_guidance": 1.0,
     "preview_every": 0,
@@ -153,6 +154,7 @@ LR                = lora_options.optimizer_lr(OPTIMIZER, LR)
 MAX_GRAD_NORM     = cfg.get("max_grad_norm",     DEFAULTS["max_grad_norm"])
 SAVE_EVERY        = cfg.get("save_every",        DEFAULTS["save_every"])
 SEED              = cfg.get("seed",              DEFAULTS["seed"])
+PREVIEW_SEED      = int(cfg.get("preview_seed") if cfg.get("preview_seed") is not None else DEFAULTS["preview_seed"])
 TIMESTEP_SAMPLING = cfg.get("timestep_sampling", DEFAULTS["timestep_sampling"])
 # Valor de la entrada de guía de FLUX.1 dev durante el entrenamiento (ver predict).
 TRAIN_GUIDANCE    = float(cfg.get("train_guidance", DEFAULTS["train_guidance"]))
@@ -195,6 +197,7 @@ print(f"  {'Timesteps / Guidance':<22}: {TIMESTEP_SAMPLING} / {TRAIN_GUIDANCE}")
 print(f"  {t('Preview'):<22}: {t('Mode')}={PREVIEW_CAPTION_MODE} | Prompt='{PREVIEW_CUSTOM_PROMPT}'")
 print(f"  {t('Preview Every'):<22}: {PREVIEW_EVERY} | {t('Preview Steps')} {PREVIEW_STEPS} | Guidance {PREVIEW_CFG} | {t('Preview Size')} {PREVIEW_SIZE or t('Training')}")
 print(f"  {t('Seed'):<22}: {SEED} ({t('random') if SEED <= 0 else t('fixed')})")
+print(f"  {t('Preview Seed'):<22}: {PREVIEW_SEED if PREVIEW_SEED > 0 else t('(uses seed)')}")
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 RESUME_DIR = os.path.join(OUTPUT_DIR, "resume_checkpoint")
@@ -531,7 +534,7 @@ def run_preview(model, scheduler, embed, size, step):
     was_training = model.training
     model.eval()
 
-    actual_seed = random.randint(1, 2147483647) if SEED <= 0 else SEED
+    actual_seed = PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647))
     print("  ↳ " + t("Preview seed used: {seed}", seed=actual_seed))
 
     try:
@@ -590,7 +593,7 @@ def reload_live_settings():
     carpetas se fijan al arrancar y siguen necesitando Stop -> Resume.
     """
     global _live_mtime, TOTAL_STEPS, SAVE_EVERY, LR, MAX_GRAD_NORM
-    global PREVIEW_EVERY, PREVIEW_STEPS, PREVIEW_CFG, PREVIEW_SIZE, PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM_PROMPT, SEED
+    global PREVIEW_EVERY, PREVIEW_STEPS, PREVIEW_CFG, PREVIEW_SIZE, PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM_PROMPT, PREVIEW_SEED
 
     try:
         mtime = os.path.getmtime(CONFIG_PATH)
@@ -633,7 +636,7 @@ def reload_live_settings():
     PREVIEW_HEIGHT        = fresh("preview_height",        int,   PREVIEW_HEIGHT)
     PREVIEW_CAPTION_MODE  = fresh("preview_caption_mode",  str,   PREVIEW_CAPTION_MODE)
     PREVIEW_CUSTOM_PROMPT = fresh("preview_custom_prompt", lambda v: str(v).strip(), PREVIEW_CUSTOM_PROMPT)
-    SEED                  = fresh("seed",                  int,   SEED)  # solo previews
+    PREVIEW_SEED          = fresh("preview_seed",          int,   PREVIEW_SEED)
     preview_prompts.live_update(PREVIEW_PROMPTS, raw, changes)
     return changes
 
@@ -1047,8 +1050,8 @@ def train_flux1():
         xy_items = [(preview_prompts.custom_text(CACHE_DIR, 0) if p0 == "_custom"
                      else preview_prompts.dataset_caption(cfg, p0, TRIGGER_WORD), None)]
     grid.run(model, min(last_step_executed, TOTAL_STEPS), [(text, slot, None) for text, slot in xy_items],
-             xy_grid.preview_renderer(lambda slot, _size: make_preview(0, 0, slot), globals()),
-             random.randint(1, 2147483647) if SEED <= 0 else SEED)
+             xy_grid.preview_renderer(lambda slot, _size: make_preview(0, 0, slot), globals(), seed_key="PREVIEW_SEED"),
+             PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647)))
 
 
 if __name__ == "__main__":

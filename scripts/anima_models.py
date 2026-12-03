@@ -51,7 +51,7 @@ VARIANTS = {
             "train": {"total_steps": 800, "lr": 2e-5, "lr_scheduler": "cosine", "warmup_steps": 50, "lr_cycles": 3,
                       "lora_rank": 16, "lora_alpha": 16, "use_rslora": False, "use_loraplus": False,
                       "use_lokr": False, "use_dora": False, "lora_targets": "blocks", "precision": "nf4",
-                      "batch_size": 1, "grad_accum_steps": 4, "save_every": 50, "seed": 42,
+                      "batch_size": 1, "grad_accum_steps": 4, "save_every": 50, "seed": 42, "preview_seed": -1,
                       "preview_every": 50, "preview_caption_mode": "random", "preview_steps": 30, "preview_cfg": 4,
                       "preview_size": 768, "preview_aspect_ratio": "16:9", "preview_width": 1024, "preview_height": 576},
         },

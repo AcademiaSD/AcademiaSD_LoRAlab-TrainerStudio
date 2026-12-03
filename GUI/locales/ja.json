@@ -1740,5 +1740,7 @@
   "Long descriptions for styles and objects": "スタイルや物体向けの長い説明",
   "{n} settings applied. They are saved when you start the training.": "{n} 件の設定を適用しました。学習開始時に保存されます。",
   "Timestep Sampling": "タイムステップのサンプリング",
-  "How training timesteps are sampled. krea2_shift: uniform, shifted by resolution toward high noise (default). logit_normal: logit-normal, shifted by resolution. sigmoid: logit-normal without the shift, centered on mid noise. style: sigmoid biased toward low and mid noise, for fine texture and brushwork. Applies on the next step, also while training.": "学習のタイムステップの選び方。krea2_shift: 一様分布を解像度に応じて高ノイズ側へシフト (既定)。logit_normal: ロジット正規分布を解像度に応じてシフト。sigmoid: シフトなしのロジット正規分布、中ノイズが中心。style: 低〜中ノイズ寄りの sigmoid、細かな質感や筆致向け。次のステップから適用され、学習中でも反映されます。"
+  "How training timesteps are sampled. krea2_shift: uniform, shifted by resolution toward high noise (default). logit_normal: logit-normal, shifted by resolution. sigmoid: logit-normal without the shift, centered on mid noise. style: sigmoid biased toward low and mid noise, for fine texture and brushwork. Applies on the next step, also while training.": "学習のタイムステップの選び方。krea2_shift: 一様分布を解像度に応じて高ノイズ側へシフト (既定)。logit_normal: ロジット正規分布を解像度に応じてシフト。sigmoid: シフトなしのロジット正規分布、中ノイズが中心。style: 低〜中ノイズ寄りの sigmoid、細かな質感や筆致向け。次のステップから適用され、学習中でも反映されます。",
+  "Controls training randomness (image order, noise/timesteps, and weight init). Requires restart to change.": "学習のランダム性（画像の順序、ノイズ・タイムステップ、重みの初期化）を制御します。変更するには再起動が必要です。",
+  "Preview Seed": "プレビューシード"
 }

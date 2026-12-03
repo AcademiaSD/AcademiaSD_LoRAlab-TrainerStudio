@@ -116,6 +116,7 @@ DEFAULTS = {
 
     "save_every": 100,
     "seed": 314159,
+    "preview_seed": -1,
     "frame_rate": 24.0,
 
     "project_name": "",
@@ -238,6 +239,7 @@ MAX_GRAD_NORM = float(cfg_get("max_grad_norm", DEFAULTS["max_grad_norm"]))
 
 SAVE_EVERY = int(cfg_get("save_every", DEFAULTS["save_every"]))
 SEED = int(cfg_get("seed", DEFAULTS["seed"]))
+PREVIEW_SEED = int(cfg_get("preview_seed", DEFAULTS["preview_seed"]) if cfg_get("preview_seed", DEFAULTS["preview_seed"]) is not None else DEFAULTS["preview_seed"])
 FRAME_RATE = float(cfg_get("frame_rate", DEFAULTS["frame_rate"]))
 
 TRIGGER_WORD = str(cfg_get("trigger_word", DEFAULTS["trigger_word"])).strip()
@@ -338,6 +340,7 @@ print("  Preview VAE FP32            : {}".format("ON" if PREVIEW_VAE_FP32 else 
 print("  Preview VAE scaling_factor  : {}".format("ON" if PREVIEW_VAE_USE_SCALING_FACTOR else "OFF"))
 print("  LoRA Key Prefix             : '{}'".format(LORA_KEY_PREFIX))
 print(f"  {t('Seed'):<28}: {SEED} ({t('random') if SEED <= 0 else t('fixed')})")
+print(f"  {t('Preview Seed'):<28}: {PREVIEW_SEED if PREVIEW_SEED > 0 else t('(uses seed)')}")
 print("  Low VRAM 12GB mode          : {}".format("ON" if LOW_VRAM_12GB else "OFF"))
 print("  Activation Offload          : {} (PyTorch save_on_cpu: {})".format(
     "ON" if ACTIVATION_OFFLOAD else "OFF",
@@ -2116,7 +2119,7 @@ def reload_preview_settings():
     global PREVIEW_SHIFT, PREVIEW_VAE_FP32, PREVIEW_AUDIO_CFG
     global PREVIEW_SAMPLE_NAME, PREVIEW_VAE_USE_SCALING_FACTOR
     global PREVIEW_COMPARE_BASE
-    global SEED
+    global PREVIEW_SEED
 
     try:
         if not os.path.exists(CONFIG_PATH):
@@ -2178,7 +2181,7 @@ def reload_preview_settings():
         if PREVIEW_MODE not in ("gen", "recon", "onestep"):
             PREVIEW_MODE = "gen"
 
-        SEED = int(g("seed", SEED))
+        PREVIEW_SEED = int(g("preview_seed", PREVIEW_SEED) if g("preview_seed", PREVIEW_SEED) is not None else PREVIEW_SEED)
 
     except Exception as e:
         print("  [reload] " + t("Could not re-read {path} ({error}); keeping the previous recipe.", path=CONFIG_PATH, error=e))
@@ -2195,7 +2198,7 @@ def reload_live_settings():
     releen en cada preview; rank, alpha, resolución y carpetas necesitan Stop -> Resume.
     """
     global _live_mtime, TOTAL_STEPS, SAVE_EVERY, LR, MAX_GRAD_NORM
-    global PREVIEW_EVERY, PREVIEW_STEPS, PREVIEW_CFG, SEED
+    global PREVIEW_EVERY, PREVIEW_STEPS, PREVIEW_CFG, PREVIEW_SEED
 
     try:
         mtime = os.path.getmtime(CONFIG_PATH)
@@ -2233,7 +2236,7 @@ def reload_live_settings():
     PREVIEW_EVERY = fresh("preview_every", int,   PREVIEW_EVERY)
     PREVIEW_STEPS = fresh("preview_steps", int,   PREVIEW_STEPS)
     PREVIEW_CFG   = fresh("preview_cfg",   float, PREVIEW_CFG)
-    SEED          = fresh("seed",          int,   SEED)  # solo previews
+    PREVIEW_SEED  = fresh("preview_seed",  int,   PREVIEW_SEED)
     return changes
 
 
@@ -2356,7 +2359,9 @@ def run_preview_diagnostic(
             eff_cfg = 1.0
             eff_audio_cfg = 1.0
 
-        if SEED > 0:
+        if PREVIEW_SEED > 0:
+            preview_seed = PREVIEW_SEED
+        elif SEED > 0:
             preview_seed = SEED
         else:
             preview_seed = random.randint(1, 2147483647)

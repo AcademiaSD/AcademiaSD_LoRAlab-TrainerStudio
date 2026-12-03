@@ -88,6 +88,7 @@ DEFAULTS = {
     "max_grad_norm": 1.0,
     "save_every": 100,
     "seed": 42,
+    "preview_seed": -1,
     "timestep_sampling": "shift",
     "train_shift": 3.0,
     # Guarda las entradas de cada bloque (las que guarda el gradient checkpointing) en la RAM en
@@ -167,6 +168,7 @@ LR                = lora_options.optimizer_lr(OPTIMIZER, LR)
 MAX_GRAD_NORM     = cfg.get("max_grad_norm",     DEFAULTS["max_grad_norm"])
 SAVE_EVERY        = cfg.get("save_every",        DEFAULTS["save_every"])
 SEED              = cfg.get("seed",              DEFAULTS["seed"])
+PREVIEW_SEED      = int(cfg.get("preview_seed") if cfg.get("preview_seed") is not None else DEFAULTS["preview_seed"])
 TIMESTEP_SAMPLING = cfg.get("timestep_sampling", DEFAULTS["timestep_sampling"])
 TRAIN_SHIFT       = float(cfg.get("train_shift", DEFAULTS["train_shift"]))
 ACTIVATION_OFFLOAD = bool(cfg.get("activation_offload", DEFAULTS["activation_offload"]))
@@ -225,6 +227,7 @@ print(f"  {t('Preview Every'):<22}: {PREVIEW_EVERY} | {t('Preview Steps')} {PREV
       f"{t('Frames')} {PREVIEW_FRAMES} | {t('Preview Size')} {PREVIEW_SIZE or t('Training')}"
       f" | Turbo {t('ON') if PREVIEW_TURBO else t('OFF')}")
 print(f"  {t('Seed'):<22}: {SEED} ({t('random') if SEED <= 0 else t('fixed')})")
+print(f"  {t('Preview Seed'):<22}: {PREVIEW_SEED if PREVIEW_SEED > 0 else t('(uses seed)')}")
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 RESUME_DIR = os.path.join(OUTPUT_DIR, "resume_checkpoint")
@@ -562,7 +565,7 @@ def run_preview(model, experts, scheduler, embed, neg, shape, step, train_expert
     for m in experts.models.values():
         m.eval()
 
-    actual_seed = random.randint(1, 2147483647) if SEED <= 0 else SEED
+    actual_seed = PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647))
     print("  ↳ " + t("Preview seed used: {seed}", seed=actual_seed))
 
     turbo = None
@@ -667,7 +670,7 @@ def reload_live_settings():
     """
     global _live_mtime, TOTAL_STEPS, SAVE_EVERY, LR, MAX_GRAD_NORM
     global PREVIEW_EVERY, PREVIEW_STEPS, PREVIEW_CFG, PREVIEW_CFG_HIGH, PREVIEW_FRAMES, PREVIEW_SIZE, PREVIEW_WIDTH, PREVIEW_HEIGHT
-    global PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM_PROMPT, SEED, PREVIEW_TURBO, TURBO_STRENGTH
+    global PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM_PROMPT, PREVIEW_SEED, PREVIEW_TURBO, TURBO_STRENGTH
 
     try:
         mtime = os.path.getmtime(CONFIG_PATH)
@@ -714,7 +717,7 @@ def reload_live_settings():
     PREVIEW_HEIGHT        = fresh("preview_height",        int,   PREVIEW_HEIGHT)
     PREVIEW_CAPTION_MODE  = fresh("preview_caption_mode",  str,   PREVIEW_CAPTION_MODE)
     PREVIEW_CUSTOM_PROMPT = fresh("preview_custom_prompt", lambda v: str(v).strip(), PREVIEW_CUSTOM_PROMPT)
-    SEED                  = fresh("seed",                  int,   SEED)  # solo previews
+    PREVIEW_SEED          = fresh("preview_seed",          int,   PREVIEW_SEED)
     preview_prompts.live_update(PREVIEW_PROMPTS, raw, changes)
     return changes
 

@@ -288,6 +288,7 @@ def boogu_image_parser():
     parser.add_argument("--size_multiple", type=int, default=32)
     parser.add_argument("--max_image_side", type=int, default=1280)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--preview_seed", type=int, default=-1)
     parser.add_argument("--lr_scheduler", choices=("constant", "constant_with_warmup", "cosine", "linear", "cosine_with_restarts"), default="cosine")
     parser.add_argument("--warmup_steps", type=int, default=0)
     parser.add_argument("--lr_cycles", type=int, default=1)
@@ -364,7 +365,7 @@ LIVE_KEYS = {
     "preview_size": ("preview_size", int),
     "preview_width": ("preview_width", int),
     "preview_height": ("preview_height", int),
-    "seed": ("seed", int),  # solo previews
+    "preview_seed": ("preview_seed", int),
 }
 
 
@@ -587,8 +588,8 @@ def launch_boogu_training_task(accelerator, dataset, model, model_logger, args):
             with block_swap.preview_room():
                 run_boogu_preview(unwrapped, dataset, args, 0, slot)
         grid.run(unwrapped, global_step, [(prompt, slot, None) for slot, prompt in items],
-                 xy_grid.preview_renderer(grid_preview, vars(args), seed_key="seed"),
-                 args.seed if args.seed > 0 else random.randint(1, 2147483647))
+                 xy_grid.preview_renderer(grid_preview, vars(args), seed_key="preview_seed"),
+                 args.preview_seed if args.preview_seed > 0 else (args.seed if args.seed > 0 else random.randint(1, 2147483647)))
 
 
 def custom_previews(args):
@@ -668,7 +669,7 @@ def run_boogu_preview(model, dataset, args, step, slot=None, preview_index=0, pr
 
             latents = preview_pipe.generate_noise(
                 (1, 16, height // 8, width // 8),
-                seed=args.seed if args.seed > 0 else None,
+                seed=args.preview_seed if args.preview_seed > 0 else (args.seed if args.seed > 0 else None),
                 rand_device="cpu",
                 device=device,
                 torch_dtype=pipe.torch_dtype,

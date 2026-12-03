@@ -80,6 +80,7 @@ DEFAULTS = {
     "min_snr_gamma": 5.0,
     "save_every": 100,
     "seed": 42,
+    "preview_seed": -1,
     "preview_every": 0,
     "preview_steps": 28,
     "preview_cfg": 0,
@@ -148,6 +149,7 @@ MAX_GRAD_NORM     = cfg.get("max_grad_norm",     DEFAULTS["max_grad_norm"])
 MIN_SNR_GAMMA     = cfg.get("min_snr_gamma",     DEFAULTS["min_snr_gamma"])
 SAVE_EVERY        = cfg.get("save_every",        DEFAULTS["save_every"])
 SEED              = cfg.get("seed",              DEFAULTS["seed"])
+PREVIEW_SEED      = int(cfg.get("preview_seed") if cfg.get("preview_seed") is not None else DEFAULTS["preview_seed"])
 PREVIEW_EVERY     = int(cfg.get("preview_every", DEFAULTS["preview_every"]) or 0)   # null (campo vacío) = 0, sin previews
 PREVIEW_STEPS     = cfg.get("preview_steps",     DEFAULTS["preview_steps"])
 # 0 = el CFG recomendado para el modelo del preset.
@@ -190,6 +192,7 @@ print(f"  {'Min-SNR gamma':<22}: {MIN_SNR_GAMMA}")
 print(f"  {t('Preview'):<22}: {t('Mode')}={PREVIEW_CAPTION_MODE} | Prompt='{PREVIEW_CUSTOM_PROMPT}'")
 print(f"  {t('Preview Every'):<22}: {PREVIEW_EVERY} | {t('Preview Steps')} {PREVIEW_STEPS} | CFG {PREVIEW_CFG or t('model')} | {t('Preview Size')} {PREVIEW_SIZE or t('Training')}")
 print(f"  {t('Seed'):<22}: {SEED} ({t('random') if SEED <= 0 else t('fixed')})")
+print(f"  {t('Preview Seed'):<22}: {PREVIEW_SEED if PREVIEW_SEED > 0 else t('(uses seed)')}")
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 RESUME_DIR = os.path.join(OUTPUT_DIR, "resume_checkpoint")
@@ -327,7 +330,7 @@ def run_preview(model, sample, neg, pad_emb, size, step):
     was_training = model.training
     model.eval()
 
-    actual_seed = random.randint(1, 2147483647) if SEED <= 0 else SEED
+    actual_seed = PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647))
     cfg_scale = PREVIEW_CFG or MODEL["cfg"]
     print("  ↳ " + t("Preview seed used: {seed}", seed=actual_seed) + f" | CFG {cfg_scale}")
 
@@ -395,7 +398,7 @@ def reload_live_settings():
     alpha, batch, resolución y carpetas se fijan al arrancar y siguen necesitando Stop -> Resume.
     """
     global _live_mtime, TOTAL_STEPS, SAVE_EVERY, LR, MAX_GRAD_NORM
-    global PREVIEW_EVERY, PREVIEW_STEPS, PREVIEW_CFG, PREVIEW_SIZE, PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM_PROMPT, SEED
+    global PREVIEW_EVERY, PREVIEW_STEPS, PREVIEW_CFG, PREVIEW_SIZE, PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM_PROMPT, PREVIEW_SEED
 
     try:
         mtime = os.path.getmtime(CONFIG_PATH)
@@ -437,7 +440,7 @@ def reload_live_settings():
     PREVIEW_HEIGHT        = fresh("preview_height",        int,   PREVIEW_HEIGHT)
     PREVIEW_CAPTION_MODE  = fresh("preview_caption_mode",  str,   PREVIEW_CAPTION_MODE)
     PREVIEW_CUSTOM_PROMPT = fresh("preview_custom_prompt", lambda v: str(v).strip(), PREVIEW_CUSTOM_PROMPT)
-    SEED                  = fresh("seed",                  int,   SEED)
+    PREVIEW_SEED          = fresh("preview_seed",          int,   PREVIEW_SEED)
     preview_prompts.live_update(PREVIEW_PROMPTS, raw, changes)
     return changes
 
@@ -860,8 +863,8 @@ def train_sdxl():
         xy_items = [(preview_prompts.custom_text(CACHE_DIR, 0) if p0 == "_custom"
                      else preview_prompts.dataset_caption(cfg, p0, TRIGGER_WORD), None)]
     grid.run(model, min(last_step_executed, TOTAL_STEPS), [(text, slot, None) for text, slot in xy_items],
-             xy_grid.preview_renderer(lambda slot, _size: make_preview(0, 0, slot), globals()),
-             random.randint(1, 2147483647) if SEED <= 0 else SEED)
+             xy_grid.preview_renderer(lambda slot, _size: make_preview(0, 0, slot), globals(), seed_key="PREVIEW_SEED"),
+             PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647)))
 
 
 if __name__ == "__main__":

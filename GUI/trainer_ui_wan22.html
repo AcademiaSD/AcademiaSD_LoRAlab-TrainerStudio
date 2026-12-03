@@ -640,7 +640,7 @@
                         </div>
                         <div class="form-group">
                             <label>Seed (-1 or 0 = Random):</label>
-                            <input type="number" id="train_seed" value="42">
+                            <input type="number" id="train_seed" value="42" title="Controls training randomness (image order, noise/timesteps, and weight init). Requires restart to change.">
                         </div>
                     </div>
 
@@ -760,6 +760,11 @@
                     </div>
                     <div style="font-size:0.72rem; color:var(--text-muted); margin:-4px 0 8px 0; line-height:1.35;">
                         The previews use both experts, like ComfyUI. Training only one of them, the other one is used when it is already converted in Models/Wan22-T2V-A14B-NF4; if not, the trained expert does every step and the previews look rougher.
+                    </div>
+
+                    <div class="form-group">
+                        <label>Preview Seed (-1 = use Seed):</label>
+                        <input type="number" id="train_preview_seed" value="-1" title="A fixed seed makes every preview start from the SAME noise, which is what lets you compare one step with another.">
                     </div>
 
                     <div class="form-row">
@@ -1104,6 +1109,7 @@
                     if (t.grad_accum_steps) document.getElementById('train_grad_accum').value = t.grad_accum_steps;
                     if (t.save_every) document.getElementById('train_save_every').value = t.save_every;
                     if (t.seed !== undefined) document.getElementById('train_seed').value = t.seed;
+                    if (t.preview_seed !== undefined) document.getElementById('train_preview_seed').value = t.preview_seed;
                     if (t.preview_every !== undefined && t.preview_every !== null) document.getElementById('train_preview_every').value = t.preview_every;
                     if (t.preview_caption_mode) {
                         document.getElementById('train_preview_caption_mode').value = t.preview_caption_mode;
@@ -1187,6 +1193,7 @@
                     if (data.grad_accum_steps !== undefined) document.getElementById('train_grad_accum').value = data.grad_accum_steps;
                     if (data.save_every !== undefined) document.getElementById('train_save_every').value = data.save_every;
                     if (data.seed !== undefined) document.getElementById('train_seed').value = data.seed;
+                    if (data.preview_seed !== undefined) document.getElementById('train_preview_seed').value = data.preview_seed;
                     if (data.preview_every !== undefined) document.getElementById('train_preview_every').value = data.preview_every;
                     if (data.preview_caption_mode !== undefined) {
                         document.getElementById('train_preview_caption_mode').value = data.preview_caption_mode;
@@ -1342,14 +1349,14 @@
         // Sacado de su código: live: relee en el paso siguiente; resume: se leen al arrancar; new: al reanudar se sigue con el LoRA del checkpoint.
         const LIVE_APPLY = {
             live: { total_steps: 'train_total_steps', lr: 'train_lr', save_every: 'train_save_every',
-                    seed: 'train_seed', preview_every: 'train_preview_every',
+                    preview_seed: 'train_preview_seed', preview_every: 'train_preview_every',
                     preview_caption_mode: 'train_preview_caption_mode',
                     preview_custom_prompt: 'train_preview_custom_prompt', preview_steps: 'train_preview_steps',
                     preview_cfg: 'train_preview_cfg',
                     preview_aspect_ratio: 'train_preview_aspect', preview_size: 'train_preview_size',
                     preview_cfg_high: 'train_preview_cfg_high', preview_frames: 'train_preview_frames',
                     preview_turbo: 'train_preview_turbo', turbo_lora_strength: 'train_turbo_strength' },
-            resume: { trigger_word: 'trigger_word', lr_scheduler: 'train_lr_scheduler',
+            resume: { seed: 'train_seed', trigger_word: 'trigger_word', lr_scheduler: 'train_lr_scheduler',
                       warmup_steps: 'train_warmup_steps', lr_cycles: 'train_lr_cycles', batch_size: 'train_batch_size',
                       grad_accum_steps: 'train_grad_accum', activation_offload: 'train_activation_offload', precision: 'train_precision',
                       vram_profile: 'train_vram_profile', resident_blocks: 'train_resident_blocks',
@@ -1390,6 +1397,7 @@
                 grad_accum_steps: parseInt(document.getElementById('train_grad_accum').value),
                 save_every: parseInt(document.getElementById('train_save_every').value),
                 seed: parseInt(document.getElementById('train_seed').value),
+                preview_seed: parseInt(document.getElementById('train_preview_seed').value),
                 preview_every: parseInt(document.getElementById('train_preview_every').value) || 0,
                 preview_caption_mode: document.getElementById('train_preview_caption_mode').value,
                 preview_custom_prompt: document.getElementById('train_preview_custom_prompt').value.trim(), ...PreviewPrompts.values(),

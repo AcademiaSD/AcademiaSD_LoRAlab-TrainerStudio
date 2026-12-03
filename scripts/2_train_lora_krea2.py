@@ -76,6 +76,7 @@ DEFAULTS = {
     "max_grad_norm": 1.0,
     "save_every": 25,
     "seed": 42,
+    "preview_seed": -1,
     "timestep_sampling": "krea2_shift",
     "preview_every": 0,
     "preview_steps": 8,
@@ -166,6 +167,7 @@ LR                = lora_options.optimizer_lr(OPTIMIZER, LR)
 MAX_GRAD_NORM     = cfg.get("max_grad_norm",     DEFAULTS["max_grad_norm"])
 SAVE_EVERY        = cfg.get("save_every",        DEFAULTS["save_every"])
 SEED              = cfg.get("seed",              DEFAULTS["seed"])
+PREVIEW_SEED      = int(cfg.get("preview_seed") if cfg.get("preview_seed") is not None else DEFAULTS["preview_seed"])
 FREE_CUDA_CACHE   = bool(cfg.get("free_cuda_cache", DEFAULTS["free_cuda_cache"]))
 TIMESTEP_SAMPLING = cfg.get("timestep_sampling", DEFAULTS["timestep_sampling"])
 PREVIEW_EVERY     = int(cfg.get("preview_every", DEFAULTS["preview_every"]) or 0)   # null (campo vacío) = 0, sin previews
@@ -214,6 +216,7 @@ print(f"  {'Timestep Sampling':<22}: {TIMESTEP_SAMPLING}")
 print(f"  {t('Preview'):<22}: {t('Mode')}={PREVIEW_CAPTION_MODE} | Prompt='{PREVIEW_CUSTOM_PROMPT}'")
 print(f"  {t('Preview Every'):<22}: {PREVIEW_EVERY} | {t('Preview Steps')} {PREVIEW_STEPS} | CFG {PREVIEW_CFG}")
 print(f"  {t('Seed'):<22}: {SEED} ({t('random') if SEED <= 0 else t('fixed')})")
+print(f"  {t('Preview Seed'):<22}: {PREVIEW_SEED if PREVIEW_SEED > 0 else t('(uses seed)')}")
 print(f"  {'Turbo LoRA':<22}: {t('ON (strength {s})', s=TURBO_LORA_STRENGTH) if USE_TURBO else t('OFF')}")
 print(f"  {'Filter Bypass LoRA':<22}: {t('ON (strength {s})', s=FILTER_BYPASS_STRENGTH) if USE_FILTER_BYPASS else t('OFF')}")
 
@@ -1032,10 +1035,7 @@ def run_preview(model, scheduler, embed, mask, neg, size, step, shift_cfg):
     was_training = model.training
     model.eval()
 
-    if SEED <= 0:
-        actual_seed = random.randint(1, 2147483647)
-    else:
-        actual_seed = SEED
+    actual_seed = PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647))
 
     print("  ↳ " + t("Preview seed used: {seed}", seed=actual_seed))
 
@@ -1129,7 +1129,7 @@ def reload_live_settings():
     """
     global _live_mtime, TOTAL_STEPS, SAVE_EVERY, LR, MAX_GRAD_NORM, TIMESTEP_SAMPLING
     global PREVIEW_EVERY, PREVIEW_STEPS, PREVIEW_CFG, PREVIEW_SIZE, PREVIEW_WIDTH, PREVIEW_HEIGHT, PREVIEW_CAPTION_MODE, PREVIEW_CUSTOM_PROMPT
-    global USE_TURBO, TURBO_LORA_STRENGTH, USE_FILTER_BYPASS, FILTER_BYPASS_STRENGTH, SEED, FREE_CUDA_CACHE
+    global USE_TURBO, TURBO_LORA_STRENGTH, USE_FILTER_BYPASS, FILTER_BYPASS_STRENGTH, PREVIEW_SEED, FREE_CUDA_CACHE
 
     try:
         mtime = os.path.getmtime(CONFIG_PATH)
@@ -1176,7 +1176,7 @@ def reload_live_settings():
     TURBO_LORA_STRENGTH    = fresh("turbo_lora_strength",    float, TURBO_LORA_STRENGTH)
     USE_FILTER_BYPASS      = fresh("use_filter_bypass",      bool,  USE_FILTER_BYPASS)
     FILTER_BYPASS_STRENGTH = fresh("filter_bypass_strength", float, FILTER_BYPASS_STRENGTH)
-    SEED                   = fresh("seed",                   int,   SEED)  # solo previews
+    PREVIEW_SEED          = fresh("preview_seed",          int,   PREVIEW_SEED)
     FREE_CUDA_CACHE        = fresh("free_cuda_cache",        bool,  FREE_CUDA_CACHE)
     TIMESTEP_SAMPLING      = fresh("timestep_sampling",      lambda v: str(v).strip().lower(), TIMESTEP_SAMPLING)
     preview_prompts.live_update(PREVIEW_PROMPTS, raw, changes)
@@ -1697,8 +1697,8 @@ def train_krea2():
         xy_items = [(preview_prompts.custom_text(CACHE_DIR, 0) if p0 == "_custom"
                      else preview_prompts.dataset_caption(cfg, p0, TRIGGER_WORD), None)]
     grid.run(model, min(last_step_executed, TOTAL_STEPS), [(text, slot, None) for text, slot in xy_items],
-             xy_grid.preview_renderer(lambda slot, _size: make_preview(0, 0, slot), globals()),
-             random.randint(1, 2147483647) if SEED <= 0 else SEED)
+             xy_grid.preview_renderer(lambda slot, _size: make_preview(0, 0, slot), globals(), seed_key="PREVIEW_SEED"),
+             PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647)))
 
 
 if __name__ == "__main__":
