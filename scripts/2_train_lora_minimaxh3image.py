@@ -130,7 +130,7 @@ DEFAULTS = {
     "seed": 42,
     "preview_every": 0,
     "preview_caption_mode": "first",   # first | rotate | random
-    "preview_seed": 42,
+    "preview_seed": -1,
     # preview_width x preview_height if both are set; else preview_size as an AREA side
     # (1024 = about 1024 x 1024 px at the sample's own aspect); else the cached sample's size.
     # Ancho x alto si estan los dos; si no, preview_size como lado de AREA; si no, el de la muestra.
@@ -274,6 +274,13 @@ def step_seed(step, salt=0):
     x ^= x >> 27
     x = (x * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
     return (x ^ (x >> 31)) & 0x7FFFFFFFFFFFFFFF
+
+
+def resolve_preview_seed():
+    ps = int(cfg("preview_seed"))
+    if ps >= 0:
+        return ps
+    return SEED if SEED > 0 else random.randint(1, 2**31 - 1)
 
 
 # =============================================================================
@@ -869,7 +876,7 @@ def run_preview(model, entries, step, custom=None, index=0):
         try:
             with lora_strength(model, strength):
                     latent = M.sample(model, entry["embeds"], width, height,
-                                  seed=(lambda v: v if v >= 0 else step_seed(step, 11) % 2**31)(int(cfg("preview_seed"))),
+                                  seed=resolve_preview_seed(),
                                   text_token_tags=entry["tags"], reference_latents=entry["refs"], device=DEVICE)
         finally:
             M.set_frozen_enabled(model, True)
@@ -884,7 +891,7 @@ def run_preview(model, entries, step, custom=None, index=0):
                 if isinstance(mod, M.LazyNF4Linear) and mod.lora_A is not None:
                     mod.lora_scale = mod.lora_scale * strength
             latent = M.sample(image_model, entry["embeds"], width, height,
-                              seed=(lambda v: v if v >= 0 else step_seed(step, 11) % 2**31)(int(cfg("preview_seed"))),
+                              seed=resolve_preview_seed(),
                               text_token_tags=entry["tags"], device=DEVICE)
         finally:
             del image_model
@@ -1097,7 +1104,7 @@ def main():
         grid.run(model, step, [(text, custom, None) for text, custom in items],
                  xy_grid.preview_renderer(lambda custom, _size: run_preview(model, entries, 0, custom, 0),
                                           CFG, seed_key="preview_seed"),
-                 int(cfg("preview_seed")) if int(cfg("preview_seed")) >= 0 else random.randint(1, 2**31 - 1))
+                 resolve_preview_seed())
     log("Total training time / Tiempo total de entrenamiento: " + fmt_time(total))
 
 

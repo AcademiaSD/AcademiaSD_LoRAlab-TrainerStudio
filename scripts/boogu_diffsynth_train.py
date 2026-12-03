@@ -815,7 +815,8 @@ class BooguModelLogger(ModelLogger):
 def main():
     configure_console_encoding()
     args = boogu_image_parser().parse_args()
-    accelerate.utils.set_seed(args.seed)
+    if args.seed > 0:
+        accelerate.utils.set_seed(args.seed)
     args.card_gb, args.usable_gb = block_swap.apply_vram_profile(args.vram_profile, log=lambda m: print(m, flush=True), t=t)
     if args.model_paths and "Boogu-image-edit-NF4" in args.model_paths:
         from boogu_model import register_nf4_models

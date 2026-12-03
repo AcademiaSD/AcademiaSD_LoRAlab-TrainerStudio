@@ -124,7 +124,7 @@ def main():
             "--lora_alpha", str(max(1, int(train_cfg.get("lora_alpha", train_cfg.get("lora_rank", 16))))),
             "--lora_batch_size", str(batch_size),
             "--total_steps", str(total_steps),
-            "--seed", str(int(train_cfg.get("seed", 42))),
+            "--seed", str(int(42 if train_cfg.get("seed") in (None, "") else train_cfg.get("seed"))),
             "--lr_scheduler", str(train_cfg.get("lr_scheduler", "cosine")),
             "--warmup_steps", str(max(0, int(train_cfg.get("warmup_steps", 0)))),
             "--lr_cycles", str(max(1, int(train_cfg.get("lr_cycles", 1)))),
