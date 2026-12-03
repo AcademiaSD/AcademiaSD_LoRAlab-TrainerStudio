@@ -964,7 +964,7 @@ def train_flux3klein():
             H, W = max(1, round(H * s)), max(1, round(W * s))
         run_preview(model, scheduler, sample, neg, (H, W), step)
 
-    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE, seed=SEED)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -985,7 +985,7 @@ def train_flux3klein():
 
             t0 = time.time()
 
-            size, names = sampler.next_batch()
+            size, names = sampler.next_batch(step=step - 1)
             latents = torch.cat([cache_data[n]["lat"] for n in names]).to("cuda", non_blocking=True)
             embeds = stack_embeds([cache_data[n]["emb"] for n in names])
 

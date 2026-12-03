@@ -2923,7 +2923,7 @@ def train_ltx23():
 
     reload_live_settings()
     metrics = training_metrics.MetricsLog(OUTPUT_DIR, start_step)
-    sampler = dataset_sampler.FlatEpochSampler(entries)
+    sampler = dataset_sampler.FlatEpochSampler(entries, seed=SEED)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -2944,7 +2944,7 @@ def train_ltx23():
             loss_video = None
             loss_audio = None
 
-            entry = sampler.next_item()
+            entry = sampler.next_item(step=step - 1)
 
             video_clean = entry["video"].to("cuda", dtype=COMPUTE_DTYPE, non_blocking=True)
             audio_clean = entry["audio"].to("cuda", dtype=COMPUTE_DTYPE, non_blocking=True)

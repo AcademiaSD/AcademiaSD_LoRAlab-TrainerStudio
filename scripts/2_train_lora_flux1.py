@@ -926,7 +926,7 @@ def train_flux1():
             H, W = max(2, round(H * s / 2) * 2), max(2, round(W * s / 2) * 2)
         run_preview(model, scheduler, cache_data[p_name]["emb"], (H, W), step)
 
-    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE, seed=SEED)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -947,7 +947,7 @@ def train_flux1():
 
             t0 = time.time()
 
-            size, names = sampler.next_batch()
+            size, names = sampler.next_batch(step=step - 1)
             latents = torch.cat([cache_data[n]["lat"] for n in names]).to("cuda", non_blocking=True).float()
             embeds = {k: torch.cat([cache_data[n]["emb"][k] for n in names]).to("cuda", non_blocking=True) for k in ("t5", "clip")}
 

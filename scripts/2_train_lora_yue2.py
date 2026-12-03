@@ -1178,7 +1178,7 @@ def train_stage(stage, base):
                    n=len(SAMPLES), s=stage.upper()))
     reload_live_settings()
     metrics = training_metrics.MetricsLog(OUTPUT_DIR, start_step, f"metrics_{stage}.jsonl")
-    sampler = dataset_sampler.BucketEpochSampler(buckets, batch_size=1)
+    sampler = dataset_sampler.BucketEpochSampler(buckets, batch_size=1, seed=SEED)
     step = start_step
     try:
         while step < TOTAL_STEPS:
@@ -1193,7 +1193,7 @@ def train_stage(stage, base):
                     break
 
             t0 = time.time()
-            _, names = sampler.next_batch()
+            _, names = sampler.next_batch(step=step - 1)
             name = names[0]
             info = SAMPLES[name]
 

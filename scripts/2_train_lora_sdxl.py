@@ -747,7 +747,7 @@ def train_sdxl():
             H, W = max(8, round(H * s / 8) * 8), max(8, round(W * s / 8) * 8)
         run_preview(model, cache_data[p_name], neg, pad_emb, (H, W), step)
 
-    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE)
+    sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE, seed=SEED)
     step = start_step
     try:
         while step < TOTAL_STEPS:
@@ -767,7 +767,7 @@ def train_sdxl():
 
             t0 = time.time()
 
-            size, names = sampler.next_batch()
+            size, names = sampler.next_batch(step=step - 1)
             latents = torch.stack([cache_data[n]["lat"] for n in names]).to("cuda", torch.float32)
             emb = pad_text([cache_data[n]["emb"] for n in names], pad_emb).to("cuda", COMPUTE_DTYPE)
             pooled = torch.stack([cache_data[n]["pooled"] for n in names]).to("cuda", COMPUTE_DTYPE)
