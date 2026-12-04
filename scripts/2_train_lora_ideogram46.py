@@ -143,7 +143,7 @@ USE_DORA          = bool(cfg.get("use_dora",     DEFAULTS["use_dora"]))
 # publicado: se genera con tools/dora_norms/make_dora_norms.py desde el modelo BF16; si falta, avisa.
 DORA_NORMFIX      = bool(cfg.get("dora_normfix", DEFAULTS["dora_normfix"]))
 # Precisión de cálculo (Auto / BF16 / FP16): ver lora_options.resolve_precision. FP16_OK: las activaciones
-# del modelo caben en FP16 (medido), si no Auto se queda en BF16.
+# del modelo caben en FP16 (medido en 4.6: pérdidas y previews iguales que en BF16), si no Auto se queda en BF16.
 FP16_OK           = True
 PRECISION_CFG     = str(cfg.get("precision", DEFAULTS["precision"]) or "auto").lower()
 PRECISION         = lora_options.resolve_precision(PRECISION_CFG, FP16_OK)
