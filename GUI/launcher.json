@@ -152,6 +152,13 @@
       "run": "Run_LoRAlab-Ideogram4.bat"
     },
     {
+      "id": "ideogram46",
+      "name": "Ideogram 4.6",
+      "description": "Image and edit LoRAs (before / after pairs)",
+      "image": "assets/ideogram46/portada.jpg",
+      "run": "Run_LoRAlab-Ideogram46.bat"
+    },
+    {
       "id": "sdxl",
       "name": "SDXL",
       "description": "SDXL Base, Pony, Illustrious, NoobAI, Juggernaut, RealVis and custom checkpoints",
