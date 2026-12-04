@@ -1742,5 +1742,12 @@
   "Timestep Sampling": "Amostragem de timesteps",
   "How training timesteps are sampled. krea2_shift: uniform, shifted by resolution toward high noise (default). logit_normal: logit-normal, shifted by resolution. sigmoid: logit-normal without the shift, centered on mid noise. style: sigmoid biased toward low and mid noise, for fine texture and brushwork. Applies on the next step, also while training.": "Como são escolhidos os timesteps do treino. krea2_shift: uniforme, deslocado segundo a resolução para ruído alto (padrão). logit_normal: logit-normal, deslocado segundo a resolução. sigmoid: logit-normal sem deslocamento, centrado em ruído médio. style: sigmoid inclinado para ruído baixo e médio, para textura fina e pinceladas. Aplica-se no passo seguinte, também durante o treino.",
   "Controls training randomness (image order, noise/timesteps, and weight init). Requires restart to change.": "Controla a aleatoriedade do treino (ordem das imagens, ruído/passos de tempo e inicialização dos pesos). Requer reinício para alterar.",
-  "Preview Seed": "Seed de preview"
+  "Preview Seed": "Seed de preview",
+  "Preview {i}/{n}": "Pré-visualização {i}/{n}",
+  "Denoising": "Removendo ruído",
+  "Generating": "Gerando",
+  "(incl. previews)": "(com pré-visualizações)",
+  "Original size (no resize)": "Tamanho original (sem redimensionar)",
+  "Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.": "A imagem {w}x{h} passa de Max Side {m}: é reduzida até caber.",
+  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.": "As imagens do dataset mantêm o tamanho: só são cortadas ao múltiplo (31 px no máximo), nunca redimensionadas. Max Side continua a ser o limite: uma imagem maior é reduzida até ele. Imagens grandes usam mais VRAM e treinam mais devagar. Volta a correr o Pre-Cache depois de mudar."
 }

@@ -41,6 +41,7 @@ import xy_grid
 import output_preservation
 import subject_masks
 import dataset_sampler
+import preview_progress
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -208,6 +209,10 @@ STEP_FILE  = os.path.join(OUTPUT_DIR, "current_step.txt")
 if SEED > 0:
     torch.manual_seed(SEED)
     random.seed(SEED)
+
+
+# Tiempo medio de una ronda de previews, para que el ETA las cuente (issue 107).
+PREVIEW_TIMER = preview_progress.Timer()
 
 
 def free_vram():
@@ -474,7 +479,7 @@ def denoise(model, scheduler, embed, neg, H, W, generator):
     use_cfg = PREVIEW_CFG > 1.0
     texts = [embed.to(device)] + ([neg.to(device)] if use_cfg else [])
 
-    for t in scheduler.timesteps:
+    for t in preview_progress.track(scheduler.timesteps):
         sigma = (t / 1000).expand(len(texts))
         out = predict(model, latents.to(COMPUTE_DTYPE).expand(len(texts), -1, -1, -1), sigma, texts).float()
         pred = out[1:] + PREVIEW_CFG * (out[:1] - out[1:]) if use_cfg else out
@@ -984,7 +989,7 @@ def train_zimage():
             t_step     = time.time() - t0
             t_step_avg = t_step if t_step_avg == 0 else 0.1 * t_step + 0.9 * t_step_avg
             eta_s      = (TOTAL_STEPS - step) * t_step_avg
-            eta        = f"{int(eta_s//3600):02d}:{int((eta_s%3600)//60):02d}:{int(eta_s%60):02d}"
+            eta        = PREVIEW_TIMER.eta(eta_s, t_step, step, TOTAL_STEPS, PREVIEW_EVERY)   # con las previews que faltan
             pct        = step / TOTAL_STEPS
             barra      = "█" * int(pct * 20) + "░" * (20 - int(pct * 20))
 
@@ -1016,6 +1021,7 @@ def train_zimage():
                     samples = [(p_name, cache_data[p_name]["emb"], p_name,
                                 preview_prompts.dataset_caption(cfg, p_name, TRIGGER_WORD))]
                 for index, (label, emb, ref_name, prompt) in enumerate(samples):
+                    preview_progress.label(index, len(samples))
                     mode = "custom" if slots else PREVIEW_CAPTION_MODE
                     print(f"\n  [Preview] {t('Mode')}: {mode} | {t('Sample')}: {label}")
                     run_preview(model, scheduler, emb, neg, preview_size(cache_data[ref_name]["lat"]), step, index, prompt)

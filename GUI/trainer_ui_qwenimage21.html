@@ -370,6 +370,7 @@
                             <option value="589824" selected>768 x 768 (589,824 px²)</option>
                             <option value="1048576">1024 x 1024 (1,048,576 px²)</option>
                             <option value="custom">Custom</option>
+                            <option value="original" title="Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.">Original size (no resize)</option>
                         </select>
                         <input type="number" id="precache_target_area" value="589824" style="margin-top:6px; display:none;">
                     </div>
@@ -1019,7 +1020,10 @@
 
         function syncResolution(val) {
             const customInput = document.getElementById('precache_target_area');
-            if (val === 'custom') {
+            if (val === 'original') {
+                // El área numérica se queda para las imágenes de referencia de las previews.
+                customInput.style.display = 'none';
+            } else if (val === 'custom') {
                 customInput.style.display = 'block';
             } else {
                 customInput.style.display = 'none';
@@ -1050,6 +1054,7 @@
                             document.getElementById('precache_target_area').style.display = 'block';
                         }
                     }
+                    if (p.preserve_size) document.getElementById('target_area_select').value = 'original';
                     if (p.multiple) document.getElementById('precache_multiple').value = p.multiple;
                     if (p.max_side) document.getElementById('precache_max_side').value = p.max_side;
                     if (p.text_encoder) document.getElementById('precache_text_encoder').value = p.text_encoder;
@@ -1136,6 +1141,10 @@
                             sel.value = 'custom';
                             document.getElementById('precache_target_area').style.display = 'block';
                         }
+                    }
+                    if (data.preserve_size) {
+                        document.getElementById('target_area_select').value = 'original';
+                        document.getElementById('precache_target_area').style.display = 'none';
                     }
                     if (data.multiple !== undefined) document.getElementById('precache_multiple').value = data.multiple;
                     if (data.max_side !== undefined) document.getElementById('precache_max_side').value = data.max_side;
@@ -1356,6 +1365,7 @@
                 trigger_word: document.getElementById('trigger_word').value,
                 dataset_path: document.getElementById('dataset_path').value,
                 target_area: parseInt(document.getElementById('precache_target_area').value),
+                preserve_size: document.getElementById('target_area_select').value === 'original',
                 multiple: parseInt(document.getElementById('precache_multiple').value),
                 max_side: parseInt(document.getElementById('precache_max_side').value),
                 text_encoder: document.getElementById('precache_text_encoder').value,

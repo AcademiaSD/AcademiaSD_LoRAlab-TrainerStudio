@@ -40,6 +40,7 @@ import xy_grid
 import output_preservation
 import subject_masks
 import dataset_sampler
+import preview_progress
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -207,6 +208,10 @@ if SEED > 0:
 SCHEDULER_CONFIG = dict(beta_start=0.00085, beta_end=0.012, beta_schedule="scaled_linear", num_train_timesteps=1000)
 
 
+# Tiempo medio de una ronda de previews, para que el ETA las cuente (issue 107).
+PREVIEW_TIMER = preview_progress.Timer()
+
+
 def free_vram():
     gc.collect()
     torch.cuda.empty_cache()
@@ -343,7 +348,7 @@ def run_preview(model, sample, neg, pad_emb, size, step):
             emb = pad_text([neg["emb"], sample["emb"]], pad_emb).to("cuda", COMPUTE_DTYPE)
             pooled = torch.stack([neg["pooled"], sample["pooled"]]).to("cuda", COMPUTE_DTYPE)
             ids = time_ids((H * 8, W * 8), (0, 0), (H * 8, W * 8), "cuda").repeat(2, 1)
-            for ts in sched.timesteps:
+            for ts in preview_progress.track(sched.timesteps):
                 x = sched.scale_model_input(torch.cat([latents] * 2), ts).to(COMPUTE_DTYPE)
                 out = model(x, ts, encoder_hidden_states=emb, added_cond_kwargs={"text_embeds": pooled, "time_ids": ids},
                             return_dict=False)[0].float()
@@ -816,7 +821,7 @@ def train_sdxl():
             t_step     = time.time() - t0
             t_step_avg = t_step if t_step_avg == 0 else 0.1 * t_step + 0.9 * t_step_avg
             eta_s      = (TOTAL_STEPS - step) * t_step_avg
-            eta        = f"{int(eta_s//3600):02d}:{int((eta_s%3600)//60):02d}:{int(eta_s%60):02d}"
+            eta        = PREVIEW_TIMER.eta(eta_s, t_step, step, TOTAL_STEPS, PREVIEW_EVERY)   # con las previews que faltan
             pct        = step / TOTAL_STEPS
             barra      = "█" * int(pct * 20) + "░" * (20 - int(pct * 20))
 
@@ -841,6 +846,7 @@ def train_sdxl():
                 # Una preview por prompt propio (o una con uno al azar); sin prompts, la de Caption Mode.
                 slots = custom.round(PREVIEW_PROMPTS)
                 for preview_index, preview_slot in enumerate(slots or [None]):
+                    preview_progress.label(preview_index, len(slots or [None]))
                     make_preview(step, preview_index, preview_slot)
 
     except (KeyboardInterrupt, SystemExit):

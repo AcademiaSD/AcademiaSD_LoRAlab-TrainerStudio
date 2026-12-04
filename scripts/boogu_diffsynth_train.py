@@ -25,6 +25,7 @@ import training_metrics
 import preview_prompts
 import xy_grid
 import block_swap
+import preview_progress
 from diffsynth.core.data.operators import *  # noqa: F401,F403
 from diffsynth.diffusion import *  # noqa: F401,F403
 from diffsynth.pipelines.boogu_image import BooguImagePipeline, ModelConfig
@@ -32,6 +33,10 @@ from diffsynth.pipelines.boogu_image import BooguImagePipeline, ModelConfig
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
+
+
+# Tiempo medio de una ronda de previews, para que el ETA las cuente (issue 107).
+PREVIEW_TIMER = preview_progress.Timer()
 
 
 def configure_console_encoding():
@@ -546,7 +551,7 @@ def launch_boogu_training_task(accelerator, dataset, model, model_logger, args):
             bar = "█" * int(pct * 20) + "░" * (20 - int(pct * 20))
             avg = running_loss / (done * max(1, args.gradient_accumulation_steps))
             print(f"\r{STEP_WORD} {global_step:4d}/{total_steps} [{bar}] {pct * 100:5.1f}% | Loss {avg:.4f} | "
-                  f"lr {scheduler.get_last_lr()[0]:.2e} | {t_avg:.2f}s/it | ETA {eta // 3600:02d}:{eta % 3600 // 60:02d}:{eta % 60:02d}",
+                  f"lr {scheduler.get_last_lr()[0]:.2e} | {t_avg:.2f}s/it | ETA {PREVIEW_TIMER.eta(eta, dt, global_step, total_steps, args.preview_every)}",
                   end="", flush=True)
             # El loss de este paso es la media de sus micro-pasos de acumulación.
             metrics.log(global_step, (running_loss - logged_loss) / max(1, args.gradient_accumulation_steps),
@@ -560,7 +565,9 @@ def launch_boogu_training_task(accelerator, dataset, model, model_logger, args):
                 accelerator.wait_for_everyone()
                 if accelerator.is_main_process:
                     print(flush=True)
-                    for preview_index, (slot, prompt) in enumerate(custom_previews(args) or [(None, "")]):
+                    rounds = custom_previews(args) or [(None, "")]
+                    for preview_index, (slot, prompt) in enumerate(rounds):
+                        preview_progress.label(preview_index, len(rounds))
                         # Con block swap, los bloques residentes se aparcan mientras dura la preview.
                         with block_swap.preview_room():
                             run_boogu_preview(unwrapped, dataset, args, global_step, slot, preview_index, prompt)
@@ -689,7 +696,7 @@ def run_boogu_preview(model, dataset, args, step, slot=None, preview_index=0, pr
                 "instruction_hidden_states": sample["negative_embeds"].to(device),
                 "instruction_attention_mask": sample["negative_mask"].to(device),
             }
-            for progress_id, timestep in enumerate(preview_pipe.scheduler.timesteps):
+            for progress_id, timestep in enumerate(preview_progress.track(preview_pipe.scheduler.timesteps)):
                 timestep = timestep.unsqueeze(0).to(device=device, dtype=pipe.torch_dtype)
                 prediction = preview_pipe.cfg_guided_model_fn(
                     preview_pipe.model_fn,

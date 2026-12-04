@@ -96,6 +96,7 @@ from project_layout import resolve_cache_dir, resolve_model_dir, resolve_output_
 import lora_options
 import training_metrics
 import preview_prompts
+import preview_progress
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -105,6 +106,10 @@ STEP_WORD = t("Step")
 _CUDA_OOM_EXCEPTION_TYPES = tuple(
     t for t in (getattr(torch.cuda, "OutOfMemoryError", None),) if t is not None
 ) or (RuntimeError,)
+
+
+# Tiempo medio de una ronda de previews, para que el ETA las cuente (issue 107).
+PREVIEW_TIMER = preview_progress.Timer()
 
 
 def _is_cuda_oom_error(exc):
@@ -6623,7 +6628,7 @@ def run_training_preview(model, entries, step, output_dir, nf4_dir,
             return out.sample.float(), getattr(out, "audio_sample", None)
 
         with torch.no_grad():
-            for i, tv in enumerate(scheduler.timesteps):
+            for i, tv in enumerate(preview_progress.track(scheduler.timesteps)):
                 sv, sv_next = float(sigmas_v[i]), float(sigmas_v[i + 1])
                 sa, sa_next = float(sigmas_a[i]), float(sigmas_a[i + 1])
                 t_pair = torch.tensor([1.0 - sv, 1.0 - sa],
@@ -8916,11 +8921,7 @@ def train_minimaxh3():
 
             eta_s = (TOTAL_STEPS - step) * avg_time
 
-            eta = "{:02d}:{:02d}:{:02d}".format(
-                int(eta_s // 3600),
-                int((eta_s % 3600) // 60),
-                int(eta_s % 60),
-            )
+            eta = PREVIEW_TIMER.eta(eta_s, elapsed, step, TOTAL_STEPS, PREVIEW_EVERY)   # con las previews que faltan
 
             pct = step / TOTAL_STEPS
             barra = "█" * int(pct * 20) + "░" * (20 - int(pct * 20))
@@ -9063,6 +9064,7 @@ def train_minimaxh3():
                     if _ready and preview_prompts.random_one(PREVIEW_PROMPTS):
                         _ready = [random.choice(_ready)]
                     for _index, _custom in enumerate(_ready or [None]):
+                        preview_progress.label(_index, len(_ready or [None]))
                         _p = run_training_preview(
                             model, entries, step, OUTPUT_DIR, NF4_CACHE_DIR,
                             PATCH_T, PATCH_H, PATCH_W, audio_channels=audio_channels,

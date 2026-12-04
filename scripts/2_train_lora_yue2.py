@@ -73,6 +73,7 @@ import lora_options
 import training_metrics
 import preview_prompts
 import dataset_sampler
+import preview_progress
 
 STEP_WORD = t("Step")
 
@@ -156,6 +157,10 @@ if os.path.exists(CONFIG_PATH):
 else:
     cfg = {}
     print("[!] " + t("{path} not found, using default values.", path=CONFIG_PATH))
+
+
+# Tiempo medio de una ronda de previews, para que el ETA las cuente (issue 107).
+PREVIEW_TIMER = preview_progress.Timer()
 
 
 def _g(key):
@@ -708,7 +713,7 @@ def generate_codes(model, base_ids, frames, seed):
                 use_cache=True, logits_to_keep=1)
     logits, cache = out.logits[:, -1, :], out.past_key_values
     history, eos = [], False
-    for step in range(frames):
+    for step in preview_progress.track(range(frames), what="Generating"):
         scores = _distribution(logits, history, step)
         if float(SEMANTIC_CFG["temperature"]) == 0:
             next_id = int(scores.argmax(-1).item())
@@ -844,7 +849,7 @@ def nar_solve(model, base_ids, frames, generator):
                         generator=generator).to(device=device, dtype=dtype)
     kv_cache, cos, sin = nar_context(model, base_ids, frames, device)
     dt = 1.0 / PREVIEW_ODE
-    for step in range(PREVIEW_ODE):
+    for step in preview_progress.track(range(PREVIEW_ODE)):
         tt = 1.0 - step * dt
         first = nar_velocity(model, state, logit(tt), kv_cache, cos, sin)
         mid = state - first * (dt / 2)
@@ -1228,7 +1233,7 @@ def train_stage(stage, base):
             elapsed = time.time() - t0
             avg_step_time = elapsed if avg_step_time == 0 else 0.1 * elapsed + 0.9 * avg_step_time
             eta_s = (TOTAL_STEPS - step) * avg_step_time
-            eta = f"{int(eta_s // 3600):02d}:{int((eta_s % 3600) // 60):02d}:{int(eta_s % 60):02d}"
+            eta = PREVIEW_TIMER.eta(eta_s, elapsed, step, TOTAL_STEPS, PREVIEW_EVERY)   # con las previews que faltan
             pct = step / TOTAL_STEPS
             bar = "█" * int(pct * 20) + "░" * (20 - int(pct * 20))
             seen = max(1, step - start_step)
@@ -1251,6 +1256,7 @@ def train_stage(stage, base):
                     letras = [random.choice(letras)]
                 if letras:
                     for index, letra in enumerate(letras):
+                        preview_progress.label(index, len(letras))
                         print(f"  [Preview] {t('Custom prompt')} #{index + 1}")
                         run_preview(model, step, stage, index=index, letra=letra)
                 else:

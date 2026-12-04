@@ -1913,5 +1913,12 @@
   "Timestep Sampling": "Muestreo de timesteps",
   "How training timesteps are sampled. krea2_shift: uniform, shifted by resolution toward high noise (default). logit_normal: logit-normal, shifted by resolution. sigmoid: logit-normal without the shift, centered on mid noise. style: sigmoid biased toward low and mid noise, for fine texture and brushwork. Applies on the next step, also while training.": "Cómo se eligen los timesteps del entrenamiento. krea2_shift: uniforme, desplazado según la resolución hacia ruido alto (por defecto). logit_normal: logit-normal, desplazado según la resolución. sigmoid: logit-normal sin desplazamiento, centrado en ruido medio. style: sigmoid inclinado hacia ruido bajo y medio, para textura fina y pincelada. Se aplica en el siguiente paso, también en marcha.",
   "Controls training randomness (image order, noise/timesteps, and weight init). Requires restart to change.": "Controla la aleatoriedad del entrenamiento (orden de imágenes, ruido/pasos de tiempo e inicialización de pesos). Requiere reiniciar para cambiarlo.",
-  "Preview Seed": "Semilla de preview"
+  "Preview Seed": "Semilla de preview",
+  "Preview {i}/{n}": "Preview {i}/{n}",
+  "Denoising": "Eliminando ruido",
+  "Generating": "Generando",
+  "(incl. previews)": "(con previews)",
+  "Original size (no resize)": "Tamaño original (sin escalar)",
+  "Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.": "La imagen {w}x{h} supera Max Side {m}: se reduce hasta caber.",
+  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.": "Las imágenes del dataset conservan su tamaño: solo se recortan al múltiplo (31 px como mucho), nunca se escalan. Max Side sigue siendo el tope: una imagen mayor se reduce hasta él. Las imágenes grandes usan más VRAM y entrenan más despacio. Vuelve a lanzar el Pre-Cache después de cambiarlo."
 }

@@ -1742,5 +1742,12 @@
   "Timestep Sampling": "Timestep-Sampling",
   "How training timesteps are sampled. krea2_shift: uniform, shifted by resolution toward high noise (default). logit_normal: logit-normal, shifted by resolution. sigmoid: logit-normal without the shift, centered on mid noise. style: sigmoid biased toward low and mid noise, for fine texture and brushwork. Applies on the next step, also while training.": "Wie die Trainings-Timesteps gewählt werden. krea2_shift: gleichverteilt, je nach Auflösung zu hohem Rauschen verschoben (Standard). logit_normal: Logit-Normal, je nach Auflösung verschoben. sigmoid: Logit-Normal ohne Verschiebung, um mittleres Rauschen zentriert. style: sigmoid mit Tendenz zu niedrigem und mittlerem Rauschen, für feine Texturen und Pinselstriche. Gilt ab dem nächsten Schritt, auch während des Trainings.",
   "Controls training randomness (image order, noise/timesteps, and weight init). Requires restart to change.": "Steuert die Trainings-Zufälligkeit (Bildreihenfolge, Rauschen/Zeitschritte und Gewichtsinitialisierung). Erfordert einen Neustart zum Ändern.",
-  "Preview Seed": "Vorschau-Seed"
+  "Preview Seed": "Vorschau-Seed",
+  "Preview {i}/{n}": "Vorschau {i}/{n}",
+  "Denoising": "Entrauschen",
+  "Generating": "Generieren",
+  "(incl. previews)": "(inkl. Vorschauen)",
+  "Original size (no resize)": "Originalgröße (ohne Skalierung)",
+  "Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.": "Das Bild {w}x{h} ist größer als Max Side {m}: es wird passend verkleinert.",
+  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.": "Die Bilder des Datensatzes behalten ihre Größe: Sie werden nur auf Multiple zugeschnitten (höchstens 31 px), nie skaliert. Max Side bleibt die Obergrenze: Ein größeres Bild wird darauf verkleinert. Große Bilder brauchen mehr VRAM und trainieren langsamer. Führe danach den Pre-Cache erneut aus."
 }

@@ -21,6 +21,7 @@ import output_preservation
 import subject_masks
 import settings_limits
 import dataset_sampler
+import preview_progress
 
 # La barra de progreso comparte los caracteres visuales del entrenador Klein. Fuerza UTF-8
 # también cuando Python se lanza desde una consola Windows con codepage cp1252.
@@ -121,6 +122,9 @@ class VAE:
         if cls.model is None: cls.model=AutoencoderKLFlux2.from_pretrained(MODEL,subfolder="vae",torch_dtype=(torch.bfloat16 if PRECISION == "bf16" else torch.float32)).eval()
         return cls.model
 
+# Tiempo medio de una ronda de previews, para que el ETA las cuente (issue 107).
+PREVIEW_TIMER=preview_progress.Timer()
+
 def preview(model,scheduler,emb,shape,step,index=0,prompt=""):
     H,W=shape; model.eval(); device="cuda"
     text,lens=pad_text([emb],device)
@@ -134,7 +138,7 @@ def preview(model,scheduler,emb,shape,step,index=0,prompt=""):
     sigmas=torch.linspace(1,0,PREVIEW_STEPS+1,device="cpu")[:-1]
     scheduler.set_timesteps(sigmas=sigmas,device=device)
     with torch.no_grad():
-        for t in scheduler.timesteps:
+        for t in preview_progress.track(scheduler.timesteps):
             model_lat=torch.cat([lat,lat]) if PREVIEW_CFG>1 else lat
             t_batch=torch.full((model_lat.shape[0],),float(t),device=device,dtype=COMPUTE_DTYPE)
             pred=model(hidden_states=model_lat,timestep=t_batch,text_bth=text,text_lens=lens,return_dict=False)[0]
@@ -297,7 +301,7 @@ def main():
         else:
             full=min(20,max(1,int(math.ceil(pct*20))))
             bar=PROGRESS_FILLED*full+PROGRESS_EMPTY*(20-full)
-        eta=max(0,STEPS-step)*t_step_avg; eta_s=f"{int(eta//3600):02d}:{int(eta%3600//60):02d}:{int(eta%60):02d}"
+        eta=max(0,STEPS-step)*t_step_avg; eta_s=PREVIEW_TIMER.eta(eta,elapsed,step,STEPS,PREVIEW_EVERY)   # con las previews que faltan
         print(f"\rStep {step:4d}/{STEPS} [{bar}] {pct*100:5.1f}% | Loss {running_loss/max(1,step-start_step):.4f} | gnorm {grad_norm:.3f} | lr {lora_options.shown_lr(optimizer,lr_at(step)):.2e} | {t_step_avg:.2f}s/it | ETA {eta_s}",end="",flush=True)
         metrics.log(step,step_loss,lora_options.shown_lr(optimizer,lr_at(step)),grad_norm,elapsed,STEPS)
         grid.maybe_snapshot(model,step,STEPS)
@@ -319,6 +323,7 @@ def main():
             elif PREVIEW_SIZE>0:
                 scale=PREVIEW_SIZE/16/math.sqrt(h*w); h=max(2,round(h*scale/2)*2); w=max(2,round(w*scale/2)*2)
             for index,(e,text) in enumerate(rounds):
+                preview_progress.label(index,len(rounds))
                 preview(model,scheduler,e,(h,w),step,index,text)
     save(); export(model,os.path.join(OUT,"Ernie_FINAL_LoRA.safetensors"),step); print("Training completed.",flush=True)
     # Rejilla XY final: Custom Prompts listos o, sin ellos, la primera imagen; tamaño de las previews.

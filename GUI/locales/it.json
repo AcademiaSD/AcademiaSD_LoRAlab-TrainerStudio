@@ -1742,5 +1742,12 @@
   "Timestep Sampling": "Campionamento dei timestep",
   "How training timesteps are sampled. krea2_shift: uniform, shifted by resolution toward high noise (default). logit_normal: logit-normal, shifted by resolution. sigmoid: logit-normal without the shift, centered on mid noise. style: sigmoid biased toward low and mid noise, for fine texture and brushwork. Applies on the next step, also while training.": "Come vengono scelti i timestep dell'addestramento. krea2_shift: uniforme, spostato in base alla risoluzione verso il rumore alto (predefinito). logit_normal: logit-normale, spostata in base alla risoluzione. sigmoid: logit-normale senza spostamento, centrata sul rumore medio. style: sigmoid orientato verso il rumore basso e medio, per texture fini e pennellate. Si applica dal passo successivo, anche durante l'addestramento.",
   "Controls training randomness (image order, noise/timesteps, and weight init). Requires restart to change.": "Controlla la casualità dell'addestramento (ordine delle immagini, rumore/passi temporali e inizializzazione dei pesi). Richiede il riavvio per essere modificato.",
-  "Preview Seed": "Seed di anteprima"
+  "Preview Seed": "Seed di anteprima",
+  "Preview {i}/{n}": "Anteprima {i}/{n}",
+  "Denoising": "Denoising",
+  "Generating": "Generazione",
+  "(incl. previews)": "(anteprime incluse)",
+  "Original size (no resize)": "Dimensione originale (senza ridimensionare)",
+  "Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.": "L'immagine {w}x{h} supera Max Side {m}: viene ridotta per rientrare.",
+  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.": "Le immagini del dataset mantengono la loro dimensione: vengono solo ritagliate al multiplo (al massimo 31 px), mai ridimensionate. Max Side resta il limite: un'immagine più grande viene ridotta. Le immagini grandi usano più VRAM e addestrano più lentamente. Riesegui il Pre-Cache dopo averlo cambiato."
 }

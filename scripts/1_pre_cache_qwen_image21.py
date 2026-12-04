@@ -103,6 +103,9 @@ DATASET_PATH = cfg.get("dataset_path", DEFAULTS["dataset_path"])
 TARGET_AREA  = cfg.get("target_area",  DEFAULTS["target_area"])
 MAX_SIDE     = cfg.get("max_side",     DEFAULTS["max_side"])
 MULTIPLE     = cfg.get("multiple",     DEFAULTS["multiple"])
+# Resolution "Original size": las imágenes del dataset no se escalan, solo se recortan al múltiplo (issue 107).
+# Resolution "Original size": dataset images are not scaled, only cropped to Multiple (issue 107).
+PRESERVE_SIZE = bool(cfg.get("preserve_size", False))
 TEXT_ENCODER = cfg.get("text_encoder", DEFAULTS["text_encoder"])
 TRIGGER_WORD = cfg.get("trigger_word", "")
 PROJECT_NAME = cfg.get("project_name", "").strip()
@@ -131,7 +134,7 @@ print(f"  {t('Project Name'):<22}: {PROJECT_NAME if PROJECT_NAME else t('(Defaul
 print(f"  {t('Trigger Word'):<22}: {TRIGGER_WORD}")
 print(f"  {t('Dataset Path'):<22}: {DATASET_PATH}")
 print(f"  {t('Cache Dir'):<22}: {CACHE_DIR}")
-print(f"  {t('Target Area'):<22}: {TARGET_AREA} px²")
+print(f"  {t('Target Area'):<22}: " + (t("Original size (no resize)") if PRESERVE_SIZE else f"{TARGET_AREA} px²"))
 print(f"  {t('Max Side'):<22}: {MAX_SIDE}")
 print(f"  {t('Multiple'):<22}: {MULTIPLE}")
 print(f"  {'Text Encoder':<22}: {TEXT_ENCODER}")
@@ -235,6 +238,14 @@ def enable_hf_file_progress():
 
 
 def bucket_size(w: int, h: int, area=None):
+    if area is None and PRESERVE_SIZE:
+        # Tamaño original, recortado al múltiplo: sin escalar. Max Side sigue siendo el tope.
+        bw, bh = max(MULTIPLE, w // MULTIPLE * MULTIPLE), max(MULTIPLE, h // MULTIPLE * MULTIPLE)
+        if max(bw, bh) <= MAX_SIDE:
+            return bw, bh
+        print("⚠ " + t("Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.", w=w, h=h, m=MAX_SIDE))
+        s = MAX_SIDE / max(w, h)
+        return max(MULTIPLE, int(w * s) // MULTIPLE * MULTIPLE), max(MULTIPLE, int(h * s) // MULTIPLE * MULTIPLE)
     area = TARGET_AREA if area is None else area
     ar = w / h
     bh = math.sqrt(area / ar)
@@ -320,6 +331,11 @@ def encode_and_save(pipe, prompt, name, images=None, device="cuda"):
 
 
 def fit(img, bw, bh):
+    # Si la imagen ya es del tamaño del bucket salvo lo que sobra del múltiplo, solo se recorta: sin
+    # escalar, los píxeles quedan tal cual (Resolution "Original size").
+    if 0 <= img.width - bw < MULTIPLE and 0 <= img.height - bh < MULTIPLE:
+        left, top = (img.width - bw) // 2, (img.height - bh) // 2
+        return img.crop((left, top, left + bw, top + bh))
     # Escala hasta cubrir el bucket y recorta al centro.
     ratio = max(bw / img.width, bh / img.height)
     img = img.resize((math.ceil(img.width * ratio), math.ceil(img.height * ratio)), Image.LANCZOS)

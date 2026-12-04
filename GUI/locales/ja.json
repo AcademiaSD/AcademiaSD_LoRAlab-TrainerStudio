@@ -1742,5 +1742,12 @@
   "Timestep Sampling": "タイムステップのサンプリング",
   "How training timesteps are sampled. krea2_shift: uniform, shifted by resolution toward high noise (default). logit_normal: logit-normal, shifted by resolution. sigmoid: logit-normal without the shift, centered on mid noise. style: sigmoid biased toward low and mid noise, for fine texture and brushwork. Applies on the next step, also while training.": "学習のタイムステップの選び方。krea2_shift: 一様分布を解像度に応じて高ノイズ側へシフト (既定)。logit_normal: ロジット正規分布を解像度に応じてシフト。sigmoid: シフトなしのロジット正規分布、中ノイズが中心。style: 低〜中ノイズ寄りの sigmoid、細かな質感や筆致向け。次のステップから適用され、学習中でも反映されます。",
   "Controls training randomness (image order, noise/timesteps, and weight init). Requires restart to change.": "学習のランダム性（画像の順序、ノイズ・タイムステップ、重みの初期化）を制御します。変更するには再起動が必要です。",
-  "Preview Seed": "プレビューシード"
+  "Preview Seed": "プレビューシード",
+  "Preview {i}/{n}": "プレビュー {i}/{n}",
+  "Denoising": "ノイズ除去",
+  "Generating": "生成中",
+  "(incl. previews)": "(プレビュー込み)",
+  "Original size (no resize)": "元のサイズ (リサイズなし)",
+  "Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.": "画像 {w}x{h} は Max Side {m} を超えています: 収まるように縮小します。",
+  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.": "データセットの画像はサイズを保ちます: Multiple に合わせて切り取るだけで (最大 31 px)、拡大縮小はしません。Max Side は上限のままで、それより大きい画像は縮小されます。大きな画像は VRAM を多く使い、学習が遅くなります。変更後は Pre-Cache をやり直してください。"
 }

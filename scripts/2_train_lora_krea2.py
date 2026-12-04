@@ -38,6 +38,7 @@ import xy_grid
 import output_preservation
 import subject_masks
 import block_swap
+import preview_progress
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -146,6 +147,10 @@ DORA_NORMFIX      = bool(cfg.get("dora_normfix", DEFAULTS["dora_normfix"]))
 # The trainable LoRA is always FP32 and the model computes in BF16/FP16 under autocast (PR 93): in BF16
 # small LoRA updates rounded away. It is still exported in BF16.
 PRECISION_CFG     = str(cfg.get("precision", DEFAULTS["precision"]) or "auto").lower()
+
+
+# Tiempo medio de una ronda de previews, para que el ETA las cuente (issue 107).
+PREVIEW_TIMER = preview_progress.Timer()
 
 
 def _gpu_has_bf16():
@@ -1063,7 +1068,7 @@ def run_preview(model, scheduler, embed, mask, neg, size, step, shift_cfg):
 
         with torch.no_grad():
             with torch.amp.autocast("cuda", dtype=COMPUTE_DTYPE):
-                for ts in scheduler.timesteps:
+                for ts in preview_progress.track(scheduler.timesteps):
                     tt = (ts / scheduler.config.num_train_timesteps).expand(1).to(COMPUTE_DTYPE)
                     pred = model(hidden_states=latents, encoder_hidden_states=embed, timestep=tt,
                                  position_ids=pos_ids, encoder_attention_mask=mask, return_dict=False)[0]
@@ -1649,7 +1654,7 @@ def train_krea2():
             t_step     = time.time() - t0
             t_step_avg = t_step if t_step_avg == 0 else 0.1 * t_step + 0.9 * t_step_avg
             eta_s      = (TOTAL_STEPS - step) * t_step_avg
-            eta        = f"{int(eta_s//3600):02d}:{int((eta_s%3600)//60):02d}:{int(eta_s%60):02d}"
+            eta        = PREVIEW_TIMER.eta(eta_s, t_step, step, TOTAL_STEPS, PREVIEW_EVERY)   # con las previews que faltan
             pct        = step / TOTAL_STEPS
             barra      = "█" * int(pct * 20) + "░" * (20 - int(pct * 20))
             
@@ -1674,6 +1679,7 @@ def train_krea2():
                 # Una preview por prompt propio (o una con uno al azar); sin prompts, la de Caption Mode.
                 slots = custom.round(PREVIEW_PROMPTS)
                 for preview_index, preview_slot in enumerate(slots or [None]):
+                    preview_progress.label(preview_index, len(slots or [None]))
                     make_preview(step, preview_index, preview_slot)
 
     except (KeyboardInterrupt, SystemExit):

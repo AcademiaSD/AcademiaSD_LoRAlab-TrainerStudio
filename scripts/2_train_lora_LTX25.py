@@ -63,6 +63,7 @@ import block_swap
 import training_metrics
 import preview_prompts
 import dataset_sampler
+import preview_progress
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -241,6 +242,10 @@ if os.path.exists(CONFIG_PATH):
 else:
     cfg = {}
     print("[!] " + t("{path} not found, using default values.", path=CONFIG_PATH))
+
+
+# Tiempo medio de una ronda de previews, para que el ETA las cuente (issue 107).
+PREVIEW_TIMER = preview_progress.Timer()
 
 
 def cfg_get(key, default):
@@ -2124,7 +2129,7 @@ def run_recon_flow_preview(
     )
 
     with torch.no_grad():
-        for i in range(sigmas.numel() - 1):
+        for i in preview_progress.track(range(sigmas.numel() - 1)):
             s_cur = float(sigmas[i].item())
             s_next = float(sigmas[i + 1].item())
 
@@ -2236,7 +2241,7 @@ def run_fullgen_flow_preview(
     )
 
     with torch.no_grad():
-        for i in range(sigmas.numel() - 1):
+        for i in preview_progress.track(range(sigmas.numel() - 1)):
             s_cur = float(sigmas[i].item())
             s_next = float(sigmas[i + 1].item())
 
@@ -3499,11 +3504,7 @@ def train_ltx25():
             avg_time = elapsed if avg_time == 0 else (0.1 * elapsed + 0.9 * avg_time)
 
             eta_s = (TOTAL_STEPS - step) * avg_time
-            eta = "{:02d}:{:02d}:{:02d}".format(
-                int(eta_s // 3600),
-                int((eta_s % 3600) // 60),
-                int(eta_s % 60),
-            )
+            eta = PREVIEW_TIMER.eta(eta_s, elapsed, step, TOTAL_STEPS, PREVIEW_EVERY)   # con las previews que faltan
 
             pct = step / TOTAL_STEPS
             barra = "█" * int(pct * 20) + "░" * (20 - int(pct * 20))
@@ -3573,6 +3574,7 @@ def train_ltx25():
                 if ready and preview_prompts.random_one(PREVIEW_PROMPTS):
                     ready = [random.choice(ready)]
                 for index, (key, text) in enumerate(ready or [(None, "")]):
+                    preview_progress.label(index, len(ready or [(None, "")]))
                     PREVIEW_NOW.update(index=index, prompt=text)
                     run_preview_diagnostic(
                         model,

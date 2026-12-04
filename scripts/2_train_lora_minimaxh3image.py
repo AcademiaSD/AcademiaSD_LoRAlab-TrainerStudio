@@ -67,6 +67,7 @@ import lora_options
 import training_metrics
 import preview_prompts
 import xy_grid
+import preview_progress
 import minimaxh3image_model as M
 
 STEP_WORD = t("Step")  # the GUI parses "<Step> N/Total" from the console
@@ -151,6 +152,10 @@ if os.path.isfile(CONFIG_PATH):
     with open(CONFIG_PATH, encoding="utf-8") as _fh:
         CFG = json.load(_fh)
         CFG = settings_limits.check(CFG)
+
+
+# Tiempo medio de una ronda de previews, para que el ETA las cuente (issue 107).
+PREVIEW_TIMER = preview_progress.Timer()
 
 
 def cfg(key):
@@ -877,7 +882,7 @@ def run_preview(model, entries, step, custom=None, index=0):
             with lora_strength(model, strength):
                     latent = M.sample(model, entry["embeds"], width, height,
                                   seed=resolve_preview_seed(),
-                                  text_token_tags=entry["tags"], reference_latents=entry["refs"], device=DEVICE)
+                                  text_token_tags=entry["tags"], reference_latents=entry["refs"], device=DEVICE, progress=preview_progress.update)
         finally:
             M.set_frozen_enabled(model, True)
             gc_cuda()
@@ -892,7 +897,7 @@ def run_preview(model, entries, step, custom=None, index=0):
                     mod.lora_scale = mod.lora_scale * strength
             latent = M.sample(image_model, entry["embeds"], width, height,
                               seed=resolve_preview_seed(),
-                              text_token_tags=entry["tags"], device=DEVICE)
+                              text_token_tags=entry["tags"], device=DEVICE, progress=preview_progress.update)
         finally:
             del image_model
             gc_cuda()
@@ -1050,9 +1055,9 @@ def main():
             eta_s = max(0, TOTAL_STEPS - step) * avg_time
             pct = min(1.0, step / max(1, TOTAL_STEPS))
             bar = "\u2588" * int(pct * 20) + "\u2591" * (20 - int(pct * 20))
-            progress("{} {:4d}/{} [{}] {:5.1f}% | Loss {:.4f} | gnorm {:.3f} | lr {:.2e} | {:.2f}s/it | ETA {:02d}:{:02d}:{:02d}".format(
+            progress("{} {:4d}/{} [{}] {:5.1f}% | Loss {:.4f} | gnorm {:.3f} | lr {:.2e} | {:.2f}s/it | ETA {}".format(
                 STEP_WORD, step, TOTAL_STEPS, bar, pct * 100, running_loss / max(1, step - start_step), gnorm, lora_options.shown_lr(optimizer, LR * factor),
-                avg_time, int(eta_s // 3600), int(eta_s % 3600 // 60), int(eta_s % 60)))
+                avg_time, PREVIEW_TIMER.eta(eta_s, dt, step, TOTAL_STEPS, PREVIEW_EVERY)))   # ETA con las previews que faltan
             metrics.log(step, step_loss, lora_options.shown_lr(optimizer, LR * factor), gnorm, dt, TOTAL_STEPS)
             grid.maybe_snapshot(model, step, TOTAL_STEPS)
             if DEBUG:
@@ -1069,6 +1074,7 @@ def main():
                 try:
                     customs = [] if any(e["refs"] for e in entries) else custom_previews()
                     for index, custom in enumerate(customs or [None]):
+                        preview_progress.label(index, len(customs or [None]))
                         run_preview(model, entries, step, custom, index)
                 except Exception as exc:
                     log("[PREVIEW][WARN] {}".format(exc))

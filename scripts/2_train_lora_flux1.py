@@ -42,6 +42,7 @@ import output_preservation
 import subject_masks
 import block_swap
 import dataset_sampler
+import preview_progress
 
 # La GUI busca "<Paso> N/Total" en la consola para saber por qué paso va.
 STEP_WORD = t("Step")
@@ -207,6 +208,10 @@ STEP_FILE  = os.path.join(OUTPUT_DIR, "current_step.txt")
 if SEED > 0:
     torch.manual_seed(SEED)
     random.seed(SEED)
+
+
+# Tiempo medio de una ronda de previews, para que el ETA las cuente (issue 107).
+PREVIEW_TIMER = preview_progress.Timer()
 
 
 def free_vram():
@@ -521,7 +526,7 @@ def denoise(model, scheduler, embed, H, W, generator):
 
     embeds = {k: v.to(device) for k, v in embed.items()}
 
-    for t in scheduler.timesteps:
+    for t in preview_progress.track(scheduler.timesteps):
         sigma = (t / 1000).expand(1)
         pred = predict(model, latents.to(COMPUTE_DTYPE), sigma, embeds, H, W, PREVIEW_CFG).float()
         latents = scheduler.step(pred, t, latents, return_dict=False)[0]
@@ -1002,7 +1007,7 @@ def train_flux1():
             t_step     = time.time() - t0
             t_step_avg = t_step if t_step_avg == 0 else 0.1 * t_step + 0.9 * t_step_avg
             eta_s      = (TOTAL_STEPS - step) * t_step_avg
-            eta        = f"{int(eta_s//3600):02d}:{int((eta_s%3600)//60):02d}:{int(eta_s%60):02d}"
+            eta        = PREVIEW_TIMER.eta(eta_s, t_step, step, TOTAL_STEPS, PREVIEW_EVERY)   # con las previews que faltan
             pct        = step / TOTAL_STEPS
             barra      = "█" * int(pct * 20) + "░" * (20 - int(pct * 20))
 
@@ -1027,6 +1032,7 @@ def train_flux1():
                 # Una preview por prompt propio (o una con uno al azar); sin prompts, la de Caption Mode.
                 slots = custom.round(PREVIEW_PROMPTS)
                 for preview_index, preview_slot in enumerate(slots or [None]):
+                    preview_progress.label(preview_index, len(slots or [None]))
                     make_preview(step, preview_index, preview_slot)
 
     except (KeyboardInterrupt, SystemExit):

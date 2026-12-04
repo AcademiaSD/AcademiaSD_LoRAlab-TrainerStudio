@@ -1742,5 +1742,12 @@
   "Timestep Sampling": "Échantillonnage des timesteps",
   "How training timesteps are sampled. krea2_shift: uniform, shifted by resolution toward high noise (default). logit_normal: logit-normal, shifted by resolution. sigmoid: logit-normal without the shift, centered on mid noise. style: sigmoid biased toward low and mid noise, for fine texture and brushwork. Applies on the next step, also while training.": "Comment les timesteps d'entraînement sont choisis. krea2_shift : uniforme, décalé selon la résolution vers le bruit élevé (par défaut). logit_normal : logit-normale, décalée selon la résolution. sigmoid : logit-normale sans décalage, centrée sur le bruit moyen. style : sigmoid orienté vers le bruit faible et moyen, pour la texture fine et les coups de pinceau. S'applique au pas suivant, même pendant l'entraînement.",
   "Controls training randomness (image order, noise/timesteps, and weight init). Requires restart to change.": "Contrôle l'aléatoire de l'entraînement (ordre des images, bruit/pas de temps et initialisation des poids). Nécessite un redémarrage pour être modifié.",
-  "Preview Seed": "Seed d'aperçu"
+  "Preview Seed": "Seed d'aperçu",
+  "Preview {i}/{n}": "Aperçu {i}/{n}",
+  "Denoising": "Débruitage",
+  "Generating": "Génération",
+  "(incl. previews)": "(aperçus inclus)",
+  "Original size (no resize)": "Taille d'origine (sans redimensionner)",
+  "Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.": "L'image {w}x{h} dépasse Max Side {m} : elle est réduite pour tenir.",
+  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.": "Les images du dataset gardent leur taille : elles sont seulement recadrées au multiple (31 px au plus), jamais redimensionnées. Max Side reste la limite : une image plus grande y est réduite. Les grandes images utilisent plus de VRAM et s'entraînent plus lentement. Relance le Pre-Cache après l'avoir changé."
 }
