@@ -1748,6 +1748,10 @@
   "Generating": "Generazione",
   "(incl. previews)": "(anteprime incluse)",
   "Original size (no resize)": "Dimensione originale (senza ridimensionare)",
-  "Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.": "L'immagine {w}x{h} supera Max Side {m}: viene ridotta per rientrare.",
-  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.": "Le immagini del dataset mantengono la loro dimensione: vengono solo ritagliate al multiplo (al massimo 31 px), mai ridimensionate. Max Side resta il limite: un'immagine più grande viene ridotta. Le immagini grandi usano più VRAM e addestrano più lentamente. Riesegui il Pre-Cache dopo averlo cambiato."
+  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px). Only images too large to train in your GPU's VRAM are scaled down (Max Side changes to Auto); in edit LoRAs the before images go up to 1 MP. Large images train slower. Run Pre-Cache again after changing it.": "Le immagini del dataset mantengono la loro dimensione: vengono solo ritagliate al multiplo (al massimo 31 px). Vengono ridotte solo quelle troppo grandi per l'addestramento nella VRAM della tua GPU (Max Side passa ad Auto); nei LoRA di modifica le immagini prima arrivano al massimo a 1 MP. Le immagini grandi si addestrano più lentamente. Riesegui il Pre-Cache dopo averlo cambiato.",
+  "Auto (fits VRAM)": "Auto (secondo la VRAM)",
+  "With Resolution set to Original size, Max Side is automatic: images keep their size unless they would not fit in training on this GPU's VRAM, and those are scaled down. Pre-Cache shows the limit.": "Con Resolution su Original size, Max Side è automatico: le immagini mantengono la loro dimensione a meno che non entrino nella VRAM di questa GPU durante l'addestramento; quelle vengono ridotte. Il Pre-Cache mostra il limite.",
+  "Auto: up to {mp} MP per image ({gb} GB VRAM)": "Auto: fino a {mp} MP per immagine ({gb} GB di VRAM)",
+  "before images up to {mp} MP": "immagini prima fino a {mp} MP",
+  "{n} images are larger than that and are scaled down to fit training in VRAM:": "{n} immagini superano questa dimensione e vengono ridotte perché l'addestramento stia nella VRAM:"
 }

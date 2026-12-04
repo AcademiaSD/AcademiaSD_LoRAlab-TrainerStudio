@@ -135,7 +135,8 @@ print(f"  {t('Trigger Word'):<22}: {TRIGGER_WORD}")
 print(f"  {t('Dataset Path'):<22}: {DATASET_PATH}")
 print(f"  {t('Cache Dir'):<22}: {CACHE_DIR}")
 print(f"  {t('Target Area'):<22}: " + (t("Original size (no resize)") if PRESERVE_SIZE else f"{TARGET_AREA} px²"))
-print(f"  {t('Max Side'):<22}: {MAX_SIDE}")
+if not PRESERVE_SIZE:   # con Original size, el tope Auto se muestra al ver el dataset
+    print(f"  {t('Max Side'):<22}: {MAX_SIDE}")
 print(f"  {t('Multiple'):<22}: {MULTIPLE}")
 print(f"  {'Text Encoder':<22}: {TEXT_ENCODER}")
 
@@ -239,13 +240,9 @@ def enable_hf_file_progress():
 
 def bucket_size(w: int, h: int, area=None):
     if area is None and PRESERVE_SIZE:
-        # Tamaño original, recortado al múltiplo: sin escalar. Max Side sigue siendo el tope.
-        bw, bh = max(MULTIPLE, w // MULTIPLE * MULTIPLE), max(MULTIPLE, h // MULTIPLE * MULTIPLE)
-        if max(bw, bh) <= MAX_SIDE:
-            return bw, bh
-        print("⚠ " + t("Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.", w=w, h=h, m=MAX_SIDE))
-        s = MAX_SIDE / max(w, h)
-        return max(MULTIPLE, int(w * s) // MULTIPLE * MULTIPLE), max(MULTIPLE, int(h * s) // MULTIPLE * MULTIPLE)
+        # Tamaño original, recortado al múltiplo. Max Side Auto: solo se reducen las que no cabrían
+        # al entrenar en la VRAM de esta GPU.
+        return _cap(max(MULTIPLE, w // MULTIPLE * MULTIPLE), max(MULTIPLE, h // MULTIPLE * MULTIPLE), auto_max_pixels())
     area = TARGET_AREA if area is None else area
     ar = w / h
     bh = math.sqrt(area / ar)
@@ -315,6 +312,54 @@ def load_text_encoder():
         device_map="auto",
         max_memory={0: gpu_budget, "cpu": "512GiB"},
     )
+
+
+def _vram_tokens():
+    """Original size, Max Side Auto: tokens de imagen (latentes 16x16 px) que caben al entrenar.
+    Medido en una RTX 5080 de 16 GB (transformer NF4, LoRA, batch 1): ~5.4 GB fijos más ~0.74 MB
+    por token; 1024² + antes de 1 MP = 11.3 GB, 1536² + 1 MP = 15.1 GB, 1920² + 1 MP se sale a la RAM.
+    Original size, Max Side Auto: image tokens (16x16 px latents) that fit in training. Measured on a
+    16 GB RTX 5080: ~5.4 GB fixed plus ~0.74 MB per token."""
+    try:
+        total = gpu_stats.mem_get_info()[1]
+    except Exception:
+        total = 0
+    total_mib = total / 2**20 if total else 16 * 1024
+    return max(2048, int((total_mib * 0.92 - 5400) / 0.74)), total_mib / 1024
+
+
+AUTO_TOKENS, AUTO_VRAM_GB = _vram_tokens() if PRESERVE_SIZE else (0, 0)
+
+
+def ctrl_max_pixels():
+    # El antes, como mucho 1 MP (como el pipeline al generar) y, en GPUs pequeñas, la mitad del presupuesto.
+    return min(1024 * 1024, AUTO_TOKENS // 2 * 256)
+
+
+def auto_max_pixels():
+    # El después: lo que deja el antes (en edición) y ~512 tokens de texto.
+    ref = ctrl_max_pixels() // 256 if LORA_TYPE == "edit" else 0
+    return max(512 * 512, (AUTO_TOKENS - ref - 512) * 256)
+
+
+def _cap(bw, bh, max_pixels):
+    if bw * bh <= max_pixels:
+        return bw, bh
+    s = math.sqrt(max_pixels / (bw * bh))
+    return max(MULTIPLE, int(bw * s) // MULTIPLE * MULTIPLE), max(MULTIPLE, int(bh * s) // MULTIPLE * MULTIPLE)
+
+
+def ctrl_bucket(bw, bh):
+    """Tamaño del antes. Qwen3-VL lo lee entero y cada hueco de imagen del texto debe cubrir 2x2
+    latentes del antes: el VAE y el text encoder tienen que recibirlo al mismo tamaño. Con Original
+    size se reduce a 1 MP, como hace el pipeline al generar (output_resolution = 1024): un antes de
+    12 MP llenaba la VRAM del text encoder. El después sigue a su tamaño (hasta el tope de Auto).
+    Size of the before. Qwen3-VL reads it whole and every image slot in the text must cover 2x2
+    latents of the before, so the VAE and the text encoder must get it at the same size. With
+    Original size it is capped at 1 MP, as the pipeline does when generating."""
+    if not PRESERVE_SIZE:
+        return bw, bh
+    return _cap(bw, bh, ctrl_max_pixels())
 
 
 def encode_and_save(pipe, prompt, name, images=None, device="cuda"):
@@ -402,7 +447,31 @@ def remove_stale_custom_ctrls(expected):
             os.remove(os.path.join(CACHE_DIR, f))
 
 
+TILE_ABOVE_PIXELS = 2048 * 2048 // 2   # ~2 MP: por encima, el VAE codifica por partes
+
+
+def report_auto_limit(originals, buckets):
+    """Antes de cargar nada: con Original size, el tope de Auto y las imágenes que se reducen a él.
+    Before loading anything: with Original size, the Auto limit and the images scaled down to it."""
+    if not PRESERVE_SIZE or not buckets:
+        return
+    mp = auto_max_pixels() / 1e6
+    print(f"  {t('Max Side'):<22}: " + t("Auto: up to {mp} MP per image ({gb} GB VRAM)", mp=f"{mp:.1f}", gb=f"{AUTO_VRAM_GB:.0f}")
+          + (" | " + t("before images up to {mp} MP", mp=f"{ctrl_max_pixels() / 1e6:.1f}") if LORA_TYPE == "edit" else ""))
+    reduced = [(n, originals[n], buckets[n]) for n in buckets
+               if originals[n][0] * originals[n][1] > buckets[n][0] * buckets[n][1] + 2 * MULTIPLE * max(originals[n])]
+    if reduced:
+        print("  " + t("{n} images are larger than that and are scaled down to fit training in VRAM:", n=len(reduced)))
+        for n, (w, h), (bw, bh) in reduced[:10]:
+            print(f"    {n}: {w}x{h} -> {bw}x{bh}")
+        if len(reduced) > 10:
+            print("    ...")
+
+
 def encode_latents(vae, jobs, device):
+    # Teselas de 1024 px con 128 px de solape: pocas costuras y poca VRAM.
+    vae.enable_tiling(tile_sample_min_height=1024, tile_sample_min_width=1024,
+                      tile_sample_stride_height=896, tile_sample_stride_width=896)
     z_dim = vae.config.z_dim
     latents_mean = torch.tensor(vae.config.latents_mean, device=device, dtype=torch.float32).view(1, z_dim, 1, 1, 1)
     latents_std  = torch.tensor(vae.config.latents_std,  device=device, dtype=torch.float32).view(1, z_dim, 1, 1, 1)
@@ -416,6 +485,11 @@ def encode_latents(vae, jobs, device):
             img_tensor = (img_tensor.float() / 127.5) - 1.0
             img_tensor = img_tensor.to(device, dtype=vae.dtype)
 
+            # Las imágenes grandes (Original size) se codifican por partes solapadas: de una vez, una
+            # foto de varios MP agota la VRAM y el driver falla ("device not ready"). Las demás, enteras.
+            # Large images (Original size) are encoded in overlapping tiles: in one pass a photo of
+            # several MP runs out of VRAM and the driver fails ("device not ready"). Others, whole.
+            vae.use_tiling = bw * bh > TILE_ABOVE_PIXELS
             z = vae.encode(img_tensor).latent_dist.mode().float()
             latent = ((z - latents_mean) / latents_std)[:, :, 0].to(torch.bfloat16)
 
@@ -466,12 +540,15 @@ def preprocess_qwen_image21():
 
     ensure_model_downloaded(local_path=MODEL_ID, repo_id=HF_REPO_ID, text_encoder_dir=TEXT_ENCODER_DIR)
 
-    # Bucket de cada muestra: lo fija el después (o la imagen); el antes se ajusta al mismo tamaño,
+    # Bucket de cada muestra: lo fija el después (o la imagen); el antes se ajusta al mismo tamaño
+    # (con Original size, como mucho 1 MP: ctrl_bucket),
     # así cada hueco de imagen del text encoder cubre 2x2 latentes, como en el nodo de ComfyUI.
-    buckets = {}
+    buckets, originals = {}, {}
     for name, target, _ in samples:
         with Image.open(target) as im:
+            originals[name] = im.size
             buckets[name] = bucket_size(*im.size)
+    report_auto_limit(originals, buckets)
     preview_sources = preview_edit_sources(samples) if edit else []
     preview_buckets = []
     preview_area = preview_image_area(len(preview_sources))
@@ -511,7 +588,7 @@ def preprocess_qwen_image21():
     # solo cuesta la fase de texto. En edición, el antes se guarda como <nombre>_ctrl.pt.
     # Las imágenes de referencia de la preview de edición se codifican siempre: pueden ser otros ficheros más antiguos.
     jobs = [(target, f"{name}_latent.pt", buckets[name]) for name, target, _ in samples]
-    jobs += [(control, f"{name}_ctrl.pt", buckets[name]) for name, _, control in samples if control]
+    jobs += [(control, f"{name}_ctrl.pt", ctrl_bucket(*buckets[name])) for name, _, control in samples if control]
     jobs += [(src, ctrl, bucket) for ctrl, (src, bucket) in plan_buckets.items()]
 
     pending = []
@@ -571,7 +648,7 @@ def preprocess_qwen_image21():
             os.remove(os.path.join(CACHE_DIR, "_custom_image.txt"))
 
         for idx, (name, target, control) in enumerate(samples, 1):
-            images = [fit(Image.open(control).convert("RGBA"), *buckets[name])] if control else None
+            images = [fit(Image.open(control).convert("RGBA"), *ctrl_bucket(*buckets[name]))] if control else None
             tokens = encode_and_save(pipe, with_trigger(read_caption(name)), name, images=images)
             print(f"[{idx}/{len(samples)}] {t('Text')}: {name} | {tokens} tokens")
 

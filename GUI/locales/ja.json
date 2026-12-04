@@ -1748,6 +1748,10 @@
   "Generating": "生成中",
   "(incl. previews)": "(プレビュー込み)",
   "Original size (no resize)": "元のサイズ (リサイズなし)",
-  "Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.": "画像 {w}x{h} は Max Side {m} を超えています: 収まるように縮小します。",
-  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.": "データセットの画像はサイズを保ちます: Multiple に合わせて切り取るだけで (最大 31 px)、拡大縮小はしません。Max Side は上限のままで、それより大きい画像は縮小されます。大きな画像は VRAM を多く使い、学習が遅くなります。変更後は Pre-Cache をやり直してください。"
+  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px). Only images too large to train in your GPU's VRAM are scaled down (Max Side changes to Auto); in edit LoRAs the before images go up to 1 MP. Large images train slower. Run Pre-Cache again after changing it.": "データセットの画像はサイズを保ちます。Multiple に合わせて切り抜くだけです（最大 31 px）。GPU の VRAM で学習するには大きすぎる画像だけが縮小されます（Max Side は Auto になります）。編集 LoRA では before 画像は最大 1 MP です。大きな画像は学習が遅くなります。変更したら Pre-Cache をやり直してください。",
+  "Auto (fits VRAM)": "Auto（VRAM に合わせる）",
+  "With Resolution set to Original size, Max Side is automatic: images keep their size unless they would not fit in training on this GPU's VRAM, and those are scaled down. Pre-Cache shows the limit.": "Resolution が Original size のとき、Max Side は自動です。この GPU の VRAM で学習に収まらない画像だけが縮小され、それ以外はサイズを保ちます。上限は Pre-Cache に表示されます。",
+  "Auto: up to {mp} MP per image ({gb} GB VRAM)": "Auto: 1 枚あたり最大 {mp} MP（VRAM {gb} GB）",
+  "before images up to {mp} MP": "before 画像は最大 {mp} MP",
+  "{n} images are larger than that and are scaled down to fit training in VRAM:": "{n} 枚の画像がそれより大きいため、学習が VRAM に収まるよう縮小されます:"
 }

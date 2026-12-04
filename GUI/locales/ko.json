@@ -1748,6 +1748,10 @@
   "Generating": "생성 중",
   "(incl. previews)": "(미리보기 포함)",
   "Original size (no resize)": "원본 크기 (크기 조정 없음)",
-  "Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.": "이미지 {w}x{h}가 Max Side {m}보다 큽니다: 맞도록 축소합니다.",
-  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.": "데이터셋 이미지는 크기를 유지합니다: Multiple에 맞게 잘라낼 뿐(최대 31 px) 크기를 바꾸지 않습니다. Max Side는 여전히 상한이며, 더 큰 이미지는 그에 맞게 축소됩니다. 큰 이미지는 VRAM을 더 쓰고 학습이 느려집니다. 변경 후 Pre-Cache를 다시 실행하세요."
+  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px). Only images too large to train in your GPU's VRAM are scaled down (Max Side changes to Auto); in edit LoRAs the before images go up to 1 MP. Large images train slower. Run Pre-Cache again after changing it.": "데이터셋 이미지는 크기를 유지합니다. Multiple에 맞춰 잘라낼 뿐입니다(최대 31 px). GPU의 VRAM에서 학습하기에 너무 큰 이미지만 축소됩니다(Max Side가 Auto로 바뀜). 편집 LoRA에서 before 이미지는 최대 1 MP입니다. 큰 이미지는 학습이 느립니다. 변경한 뒤 Pre-Cache를 다시 실행하세요.",
+  "Auto (fits VRAM)": "Auto (VRAM에 맞춤)",
+  "With Resolution set to Original size, Max Side is automatic: images keep their size unless they would not fit in training on this GPU's VRAM, and those are scaled down. Pre-Cache shows the limit.": "Resolution이 Original size이면 Max Side는 자동입니다. 이 GPU의 VRAM에서 학습에 들어가지 않는 이미지만 축소되고 나머지는 크기를 유지합니다. 한도는 Pre-Cache에 표시됩니다.",
+  "Auto: up to {mp} MP per image ({gb} GB VRAM)": "Auto: 이미지당 최대 {mp} MP (VRAM {gb} GB)",
+  "before images up to {mp} MP": "before 이미지 최대 {mp} MP",
+  "{n} images are larger than that and are scaled down to fit training in VRAM:": "{n}개의 이미지가 그보다 커서 학습이 VRAM에 들어가도록 축소됩니다:"
 }

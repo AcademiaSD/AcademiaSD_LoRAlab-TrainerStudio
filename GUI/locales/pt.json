@@ -1748,6 +1748,10 @@
   "Generating": "Gerando",
   "(incl. previews)": "(com pré-visualizações)",
   "Original size (no resize)": "Tamanho original (sem redimensionar)",
-  "Image {w}x{h} is larger than Max Side {m}: it is scaled down to fit.": "A imagem {w}x{h} passa de Max Side {m}: é reduzida até caber.",
-  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px), never scaled. Max Side is still the cap: a larger image is scaled down to it. Large images use more VRAM and train slower. Run Pre-Cache again after changing it.": "As imagens do dataset mantêm o tamanho: só são cortadas ao múltiplo (31 px no máximo), nunca redimensionadas. Max Side continua a ser o limite: uma imagem maior é reduzida até ele. Imagens grandes usam mais VRAM e treinam mais devagar. Volta a correr o Pre-Cache depois de mudar."
+  "Dataset images keep their size: they are only cropped to Multiple (at most 31 px). Only images too large to train in your GPU's VRAM are scaled down (Max Side changes to Auto); in edit LoRAs the before images go up to 1 MP. Large images train slower. Run Pre-Cache again after changing it.": "As imagens do dataset mantêm o tamanho: só são recortadas ao múltiplo (no máximo 31 px). Só se reduzem as que são grandes demais para treinar na VRAM da sua GPU (Max Side passa a Auto); em LoRAs de edição, as imagens antes vão até 1 MP. Imagens grandes treinam mais devagar. Execute o Pre-Cache de novo depois de mudar.",
+  "Auto (fits VRAM)": "Auto (conforme a VRAM)",
+  "With Resolution set to Original size, Max Side is automatic: images keep their size unless they would not fit in training on this GPU's VRAM, and those are scaled down. Pre-Cache shows the limit.": "Com Resolution em Original size, Max Side é automático: as imagens mantêm o tamanho, a menos que não caibam no treino na VRAM desta GPU; essas são reduzidas. O Pre-Cache mostra o limite.",
+  "Auto: up to {mp} MP per image ({gb} GB VRAM)": "Auto: até {mp} MP por imagem ({gb} GB de VRAM)",
+  "before images up to {mp} MP": "imagens antes até {mp} MP",
+  "{n} images are larger than that and are scaled down to fit training in VRAM:": "{n} imagens passam desse tamanho e são reduzidas para o treino caber na VRAM:"
 }
