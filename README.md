@@ -15,6 +15,11 @@
 
 What was added, newest first. Each entry links to its commit.
 
+**2026-12-04**
+
+- **Preview progress in the console, and an ETA that counts the previews** — while a preview is made, one line now shows its progress at each denoising step (`Preview 1/2 | Denoising [████░░] 25/35 | 71%`), so a long preview no longer looks frozen. s/it was already the training step alone, but the ETA left the previews out and fell short with frequent previews: once the first round has been timed, it adds the rounds still to come and says so, `ETA 00:04:15 (incl. previews)`. In every trainer. [`df01e46`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/df01e46) ([#107](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/issues/107))
+- **Qwen-Image 2.1: train at the original size** — a new **Resolution** option, **Original size (no resize)**: the dataset images keep their size and are only cropped to Multiple (at most 31 px), never scaled, in normal and edit LoRAs. In an edit pair the before is fitted to its after, so an upscale pair trains at the size of the result. **Max Side** is still the cap: a larger image is scaled down to it, with a warning. Large images use more VRAM and train slower; run Pre-Cache again after choosing it. ([details](#qwen-image-21--image-and-edit-loras)) [`df01e46`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/df01e46) ([#107](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/issues/107))
+
 **2026-12-03**
 
 - **Full batches and the same image order after resuming** — with Batch Size above 1, the last batch of a bucket is filled with other images of that bucket instead of training with fewer, never the same image twice in one batch. With a fixed Seed, the order of the images comes from the Seed and the epoch, so a resumed training goes on with exactly the order it would have had without stopping, and two runs with the same Seed train the images in the same order; with Seed -1 it stays random. In the same 17 trainers. By [@Synergyart](https://github.com/Synergyart) [`ae760c6`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/ae760c6) ([#106](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/pull/106), [#102](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/issues/102))
