@@ -139,8 +139,9 @@ LOKR_FACTOR       = DEFAULTS["lokr_factor"]
 USE_DORA          = bool(cfg.get("use_dora",     DEFAULTS["use_dora"]))
 # DoRA NormFix: la exportación usa la norma por fila del peso original (dora_norms.safetensors junto al
 # transformer NF4) en vez de la del NF4, que es la que divide ComfyUI. Sin esto el LoRA pierde el parecido
-# en ComfyUI aunque las previews salgan bien. Solo cambia la exportación. Para 4.6 aún no hay fichero
-# publicado: se genera con tools/dora_norms/make_dora_norms.py desde el modelo BF16; si falta, avisa.
+# en ComfyUI aunque las previews salgan bien. Solo cambia la exportación. El fichero se genera con
+# tools/dora_norms/make_dora_norms.py ideogram46 desde el modelo BF16 y se publica en DORA_NORMS_REPO
+# (Ideogram46-NF4/transformer); si falta, se descarga de ahí y, si tampoco está, avisa.
 DORA_NORMFIX      = bool(cfg.get("dora_normfix", DEFAULTS["dora_normfix"]))
 # Precisión de cálculo (Auto / BF16 / FP16): ver lora_options.resolve_precision. FP16_OK: las activaciones
 # del modelo caben en FP16 (medido en 4.6: pérdidas y previews iguales que en BF16), si no Auto se queda en BF16.
@@ -698,7 +699,8 @@ def train_ideogram46():
             block_swap.patch_peft_dora_init(len(target_modules))
         model = get_peft_model(transformer, lora_config)
         if USE_DORA:
-            lora_options.attach_dora_norms(model, os.path.join(MODEL_ID, "transformer"), DORA_NORMFIX)
+            lora_options.attach_dora_norms(model, os.path.join(MODEL_ID, "transformer"), DORA_NORMFIX,
+                                           repo_id=lora_options.DORA_NORMS_REPO, root=MODEL_ID, prefix="Ideogram46-NF4")
     # LoRA y estados del optimizador en FP32: en 8/16 bits se pierde el detalle fino (caras).
     for p in model.parameters():
         if p.requires_grad:

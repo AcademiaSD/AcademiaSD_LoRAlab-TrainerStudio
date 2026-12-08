@@ -63,6 +63,10 @@ MODELS = {
     "ernie":       ("Ernie-NF4/transformer", "hf:baidu/ERNIE-Image", "transformer"),
     "fibo2":       ("Fibo2_Dev-NF4/transformer", "local:" + os.path.join(M, "Fibo2_Dev-Raw", "transformer"), ""),
     "ideogram4":   ("Ideogram4-NF4/transformer", "cache:ideogram-ai/ideogram-4-fp8", "transformer"),
+    # Original bf16 (repo gated ideogram-ai/Ideogram-4.6-dev, 38 GB) descargado en local; con acceso al repo
+    # también vale "hf:ideogram-ai/Ideogram-4.6-dev". Su atención va separada (to_q/k/v, to_out.0) y la del
+    # NF4 fundida (qkv, o): ver FUSE.
+    "ideogram46":  ("Ideogram46-NF4/transformer", r"local:D:\Ideogram-4.6-dev\transformer", ""),
     "ltx23":       ("LTX23-NF4", "hf:diffusers/LTX-2.3-Diffusers", "transformer"),
     # Gated: el token de settings/HF_token.json tiene que haber aceptado los términos del repo.
     "ltx25":       ("LTX25-NF4", "hf:Lightricks/LTX-2.5-Diffusers", "transformer_full"),
@@ -70,6 +74,22 @@ MODELS = {
     "wan22_low":   ("Wan22-T2V-A14B-NF4/transformer_2_nf4", "hf:Wan-AI/Wan2.2-T2V-A14B-Diffusers", "transformer_2"),
 }
 RENAME = {"zimage": _fused_qkv_names, "ideogram4": _fused_qkv_names}
+
+
+def _fuse_split_attention(norms):
+    """Al revés que RENAME: el original tiene to_q/to_k/to_v y to_out.0 y el NF4 las fundidas qkv y o
+    (Ideogram 4.6). La norma por fila de qkv es la de q, k y v seguidas, en ese orden.
+    The original has split to_q/to_k/to_v and to_out.0, the NF4 the fused qkv and o."""
+    for k in [k for k in norms if k.endswith(".attention.to_q")]:
+        base = k[:-len(".to_q")]
+        norms[base + ".qkv"] = torch.cat([norms.pop(base + ".to_q"), norms.pop(base + ".to_k"), norms.pop(base + ".to_v")])
+    for k in [k for k in norms if k.endswith(".attention.to_out.0")]:
+        norms[k[:-len(".to_out.0")] + ".o"] = norms.pop(k)
+    return norms
+
+
+# nombre: (qué claves del original interesan además de las del NF4, cómo juntarlas)
+FUSE = {"ideogram46": (lambda k: ".attention.to_" in k, _fuse_split_attention)}
 
 DT = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "F8_E4M3": torch.float8_e4m3fn,
       "F8_E5M2": torch.float8_e5m2}
@@ -198,10 +218,13 @@ def make(name, force=False, workers=4):
     layers, get = nf4_layers(folder)
     want_set = set(layers)
     ren = RENAME.get(name)
+    fuse_want, fuse = FUSE.get(name, (None, None))
 
     def wanted(k):
         if ren:
             return ren(k) is not None or k[:-len(".weight")] in want_set
+        if fuse_want and fuse_want(k):
+            return True
         return k[:-len(".weight")] in want_set
 
     t0 = time.time()
@@ -221,7 +244,9 @@ def make(name, force=False, workers=4):
                 norms[nn] = n.chunk(parts)[i] if i is not None else n
         else:
             norms[k[:-len(".weight")]] = n
-    missing = [n for n in layers if n not in norms]
+    if fuse:
+        norms = fuse(norms)
+    missing =[n for n in layers if n not in norms]
     if missing:
         raise RuntimeError(f"[{name}] faltan {len(missing)} capas en el original, p. ej. {missing[:5]}")
     norms = {n: norms[n].contiguous() for n in layers}
