@@ -2,7 +2,7 @@
 
 <p align="center">
   <sub><b>LoRA trainer for</b><br>
-  <b>Image:</b> Qwen-Image 2.1 · Qwen-Image 2512 / Edit 2511 · Krea 2 · Z-Image · FLUX.1 Dev · FLUX.2 Klein 9B · FLUX.3 Image Klein · Fibo 2.0 · Ideogram 4 · MOSS-Image · ERNIE-Image · Ming-Image · Boogu Image Edit 0.1 · MiniMax-H3 Image · Anima · Anima 2.9B · SDXL<br>
+  <b>Image:</b> Qwen-Image 2.1 · Qwen-Image 2512 / Edit 2511 · Krea 2 · Z-Image · FLUX.1 Dev · FLUX.2 Klein 9B · FLUX.3 Image Klein · Fibo 2.0 · Ideogram 4 · Ideogram 4.6 · MOSS-Image · ERNIE-Image · Ming-Image · Boogu Image Edit 0.1 · MiniMax-H3 Image · Anima · Anima 2.9B · SDXL<br>
   <b>Video:</b> LTX 2.5 · LTX-2.3 · Wan 2.2 T2V-A14B · MiniMax-H3<br>
   <b>Music:</b> YuE2-3B</sub>
 </p>
@@ -14,6 +14,10 @@
 ## 📅 Changelog
 
 What was added, newest first. Each entry links to its commit.
+
+**2026-12-09**
+
+- <img src="https://img.shields.io/badge/NEW%20TRAINER-ff2d55?style=for-the-badge" alt="NEW TRAINER" height="22"> **Ideogram 4.6 (image and edit LoRAs)** — a trainer for the official **Ideogram 4.6 dev NF4** release: normal LoRAs (image + caption, plain text or Ideogram's JSON with boxes) and **edit LoRAs** from before / after pairs, where the before goes into the transformer as reference tokens, as in the official pipeline. The captioner writes the official `instruction_caption` JSON for edit pairs. Previews without CFG and with the official 12-step schedule, block swap from 8 GB, DoRA with NormFix, FP16 for older GPUs, and the LoRA is saved with ComfyUI's layer names. ([details](#ideogram-46--image-and-edit-loras)) [`2f5ec5d`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/2f5ec5d) [`ac671f6`](https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio/commit/ac671f6)
 
 **2026-12-04**
 
@@ -323,6 +327,7 @@ New trainers are added **here**. One `Update_LoRAlab-TrainerStudio.bat` brings t
 | **FLUX.3 Image Klein** | Image LoRAs (characters, objects, styles) **and edit LoRAs** (before → after) | 8 GB |
 | **MOSS-Image** | Image LoRAs (characters, objects, styles) on MOSS-Image Base or SFT **and edit LoRAs** (before → after, on top of armV5, armV4 or Moss-Image-Edit); supports rsLoRA, LoRA+ and LoKr | **6 GB** (512²) / 8 GB |
 | **Ideogram 4** | Image LoRAs (characters, objects, styles), with JSON captions | **8 GB** with block swap (6.4 GB peak at 1024² with CFG previews, measured) |
+| **Ideogram 4.6** | Image LoRAs (characters, objects, styles) **and edit LoRAs** (before → after), with JSON or plain captions | **8 GB** with block swap (4.8 GB peak at 512² with DoRA, measured) |
 | **SDXL** | Image LoRAs for SDXL Base, Pony, Illustrious, NoobAI, Juggernaut, RealVis or your own SDXL checkpoint | **4 GB** (NF4) / 12 GB (BF16) |
 | **LTX 2.5** | Image LoRAs, video LoRAs from clips, **video + audio** LoRAs and **edit IC-LoRAs** (before → after), on LTX-2.5; block swap | **8 GB** |
 | **LTX-2.3** | Character and style LoRAs for LTX-2.3, trained from images (they usually load in LTX-2.5 too) | **8 GB** with block swap (5.2 GB peak at 768², measured) |
@@ -411,6 +416,7 @@ Each trainer downloads **only what it uses**, already quantized. The table compa
 | **Anima 2.9B** | 5.8 (transformer only) | — | **7.3** | New trainer: the diffusers version of Anima-2.9B (`v2ray/Anima-2.9B-preview-v1-diffusers`), with its 40-block transformer (5.6 GB), its own LLM adapter, and the Qwen3-0.6B text encoder and VAE of Anima. It trains in BF16, or in NF4 quantized when loading. |
 | **SDXL** | ~7 per model | — | **~7 per model** | New trainer: only the preset you pick is downloaded (one `.safetensors` file); your own checkpoint downloads nothing. |
 | **Ideogram 4** | 16.1 (NF4) | — | **16.1** | New trainer: the official NF4 release, which includes the unconditional transformer used only by the previews. It is downloaded from Unsloth's ungated mirror (same weights, no license gate or token needed); the Ideogram license still applies. |
+| **Ideogram 4.6** | 10.6 (NF4) | — | **10.6** | New trainer: the official NF4 release `ideogram-ai/Ideogram-4.6-dev-nf4` (transformer 5.3 GB, Qwen3-VL text encoder 5.2 GB, VAE). The repo is gated: accept the license on its Hugging Face page and add your Hugging Face token. Its example images and magic-prompt LoRA (~3 GB) are not downloaded. |
 | **FLUX.1 Dev** | 33.7 | — | **13.5** | New trainer: the 12B transformer (23.8 GB) and the T5-XXL text encoder (9.5 GB) in NF4 (6.7 GB + 6.3 GB), from `diffusers/FLUX.1-dev-bnb-4bit`. |
 | **FLUX.2 Klein 9B** | 34.7 | — | **8.8** | New trainer: the 9B transformer (18.2 GB) and the Qwen3-8B text encoder (16.4 GB) in NF4 (4.9 GB + 3.8 GB; only the 28 text encoder layers Klein reads). |
 | **Qwen-Image 2512 / Edit 2511** | 57.8 each | — | **26.8 / 18.6 / 15.7** | New trainer: the 20B transformer of 2512 or Edit-2511 in NF4 (9.9 GB each; only the one you train on is downloaded) and the Qwen2.5-VL-7B text encoder you pick: BF16 (exact, default) / INT8 / NF4. The optional Lightning turbo LoRA adds 0.85 GB. |
@@ -527,7 +533,7 @@ In **2b. Training Previews** of every trainer, **Custom Prompts (0-4)** sets how
 
 **Edit trainers.** The prompts are the instructions, applied to the preview's reference image(s) (**Edit Preview Image** or **Edit Preview Reference Images**; empty = the "before" of the first pair). Changing the images re-encodes them and every prompt, because Qwen-Image and MOSS-Image show them to the text encoder too.
 
-- In the trainers with a list of reference images (Qwen-Image 2.1, Qwen-Image 2512 / Edit 2511, FLUX.2 Klein 9B, FLUX.3 Image Klein, MOSS-Image), by default all the images are `<image1>`, `<image2>`… of the same edit, for every prompt: the output follows image 1, and image 2 only matters if the prompt names it (*put the jacket of `<image2>` on the person of `<image1>`*).
+- In the trainers with a list of reference images (Qwen-Image 2.1, Qwen-Image 2512 / Edit 2511, FLUX.2 Klein 9B, FLUX.3 Image Klein, MOSS-Image, Ideogram 4.6), by default all the images are `<image1>`, `<image2>`… of the same edit, for every prompt: the output follows image 1, and image 2 only matters if the prompt names it (*put the jacket of `<image2>` on the person of `<image1>`*).
 - **One image per prompt** makes each prompt edit its own image instead: prompt 1 → image 1, prompt 2 → image 2… (with fewer images than prompts they start over). Each image is used at full preview size. Use it to see the effect on several photos in one round, ideally photos that are not in the dataset.
 
 ---
@@ -538,9 +544,9 @@ Under **LoRA Rank / Alpha**, the trainers have extra checkboxes. They change **h
 
 | Option | What it does | Trainers |
 | :--- | :--- | :--- |
-| **rsLoRA** | Scales the LoRA by `alpha/√rank` instead of `alpha/rank`, so high ranks keep learning. Ticking it lowers alpha to keep the same strength. | Z-Image, FLUX.2 Klein 9B, Qwen-Image 2.1, Qwen-Image 2512, Krea 2, Anima, Ideogram 4, ERNIE-Image, MOSS-Image, SDXL, LTX-2.3, MiniMax-H3 |
+| **rsLoRA** | Scales the LoRA by `alpha/√rank` instead of `alpha/rank`, so high ranks keep learning. Ticking it lowers alpha to keep the same strength. | Z-Image, FLUX.2 Klein 9B, Qwen-Image 2.1, Qwen-Image 2512, Krea 2, Anima, Ideogram 4, Ideogram 4.6, ERNIE-Image, MOSS-Image, SDXL, LTX-2.3, MiniMax-H3 |
 | **LoRA+** | The `B` matrix of every layer learns 16× faster than `A`: usually the same quality in fewer steps. Lower the LR if it burns early. | same as rsLoRA |
-| **DoRA** | Each layer also learns the size (magnitude) of every output row, apart from its direction, which is the usual LoRA. It often follows the dataset more closely at the same rank. Every step is slower and uses some more VRAM, because the 4-bit weight of each layer is unpacked to measure it. Works with rsLoRA and LoRA+. | Z-Image, FLUX.1 Dev, FLUX.2 Klein 9B, FLUX.3 Image Klein, Krea 2, Qwen-Image 2.1, Qwen-Image 2512, Ming-Image, MOSS-Image, Anima, Wan 2.2, ERNIE-Image, Fibo 2.0, Ideogram 4, SDXL, LTX 2.3, LTX 2.5, Boogu |
+| **DoRA** | Each layer also learns the size (magnitude) of every output row, apart from its direction, which is the usual LoRA. It often follows the dataset more closely at the same rank. Every step is slower and uses some more VRAM, because the 4-bit weight of each layer is unpacked to measure it. Works with rsLoRA and LoRA+. | Z-Image, FLUX.1 Dev, FLUX.2 Klein 9B, FLUX.3 Image Klein, Krea 2, Qwen-Image 2.1, Qwen-Image 2512, Ming-Image, MOSS-Image, Anima, Wan 2.2, ERNIE-Image, Fibo 2.0, Ideogram 4, Ideogram 4.6, SDXL, LTX 2.3, LTX 2.5, Boogu |
 | **NormFix** (with DoRA, on by default) | Saves the `dora_scale` with the row sizes of the original model instead of those of the 4-bit copy it trains on. ComfyUI measures them on the model it loads, and the 4-bit copy is off by more than what DoRA learns: without NormFix a DoRA can lose the likeness in ComfyUI even when the previews look right. Only the saved file changes, not the training. The sizes come from `dora_norms.safetensors` in the NF4 model folder, downloaded before training when it is missing (SDXL and Anima take them from the original weights when loading). | every DoRA trainer |
 | **LoKr** + **Factor** | Replaces LoRA with a Kronecker product (LyCORIS). Much smaller files (~3 MB instead of ~40 MB at rank 8), good for characters with small datasets, more sensitive to the LR. rsLoRA, LoRA+ and DoRA turn off. | Z-Image, FLUX.2 Klein 9B, Qwen-Image 2.1, Krea 2, Anima, ERNIE-Image, MOSS-Image |
 
@@ -665,7 +671,7 @@ When the training ends, the trainer makes the same image (same prompt and seed) 
 - **Strength works as in ComfyUI:** the weight becomes W + strength × ΔW, also with DoRA and LoKr.
 - **Face likeness:** with [Face likeness](#-face-likeness-in-the-previews) installed, each image shows its % in the corner, with the colours of the gallery, and the console says which step and strength are the most alike for each prompt.
 - The grids show above the previews (click one to open it full size) and are saved as `xy_grid_step_<N>_<prompt>.png` in the `xy_grid` folder of the output, with the prompt inside the PNG. If the grid fails (for example, out of VRAM), the console says so and the LoRA is already saved.
-- **Trainers:** Z-Image, Anima, Anima 2.9B, FLUX.1 Dev, FLUX.2 Klein 9B, FLUX.3 Image Klein, Qwen-Image 2.1, Qwen-Image 2512 / Edit 2511, Krea 2, Fibo 2.0, Ideogram 4, Ming-Image, MOSS-Image, ERNIE-Image, Boogu, SDXL and MiniMax-H3 Image. Not in the video and audio trainers (LTX 2.3, LTX 2.5, MiniMax-H3, Wan 2.2, YuE2).
+- **Trainers:** Z-Image, Anima, Anima 2.9B, FLUX.1 Dev, FLUX.2 Klein 9B, FLUX.3 Image Klein, Qwen-Image 2.1, Qwen-Image 2512 / Edit 2511, Krea 2, Fibo 2.0, Ideogram 4, Ideogram 4.6, Ming-Image, MOSS-Image, ERNIE-Image, Boogu, SDXL and MiniMax-H3 Image. Not in the video and audio trainers (LTX 2.3, LTX 2.5, MiniMax-H3, Wan 2.2, YuE2).
 - **Time:** checkpoints × strengths × prompts previews. With the defaults, 12 per prompt: about 1-2 minutes with a turbo LoRA (Z-Image, ~6 s per image at 4 steps), several minutes with 30-step previews.
 
 ## 🏆 Best checkpoint
@@ -695,7 +701,7 @@ Keeps what the model already knows while the LoRA learns the trigger. Every step
 - **Tested on Z-Image** with a character (AdamW 4e-4, cosine, about 800 steps): good likeness with Custom Prompts, while *woman* without the trigger stays the base model. With Strength 1.0, or with Prodigy (it picks a much lower LR because the preservation pulls towards the base model), the likeness stayed low: use a fixed learning rate.
 - **Captions matter:** if the captions describe the person (hair, eyes, skin, age…), that description is what the class prompt keeps as the base model, and the trigger alone has to carry the identity. Use the **Character** caption type in the captioner (below): short captions with only what changes between photos.
 - **Preservation heatmap** (next to Every N steps): every 100 steps, a heatmap over a dataset image of where the LoRA still changes the base model when the prompt has the class word. Normally the face, the eyes, the lips and the hair; if the background or the clothes light up, the LoRA is learning things from the dataset it should not. They show in their own panel above the previews and as markers (small orange squares) on the Training Chart; the console prints the preservation loss at the same time.
-- **Trainers:** Z-Image, Anima, Anima 2.9B, FLUX.1 Dev, FLUX.2 Klein 9B, FLUX.3 Image Klein, Qwen-Image 2.1, Qwen-Image 2512, Krea 2, Fibo 2.0 (the trigger goes inside the JSON caption), Ideogram 4, Ming-Image, MOSS-Image, ERNIE-Image and SDXL. Text-to-image LoRAs only: with an edit LoRA it is turned off and the console says so. Not in Boogu, MiniMax-H3 Image, or the video and audio trainers. If the extra pass runs out of VRAM, that step skips it and the console says so (use Every N steps 2 or more block swap).
+- **Trainers:** Z-Image, Anima, Anima 2.9B, FLUX.1 Dev, FLUX.2 Klein 9B, FLUX.3 Image Klein, Qwen-Image 2.1, Qwen-Image 2512, Krea 2, Fibo 2.0 (the trigger goes inside the JSON caption), Ideogram 4, Ideogram 4.6, Ming-Image, MOSS-Image, ERNIE-Image and SDXL. Text-to-image LoRAs only: with an edit LoRA it is turned off and the console says so. Not in Boogu, MiniMax-H3 Image, or the video and audio trainers. If the extra pass runs out of VRAM, that step skips it and the console says so (use Every N steps 2 or more block swap).
 
 ### Caption type: General / Character
 
@@ -708,7 +714,7 @@ The LoRA learns the subject, not the backgrounds of the dataset. Before the trai
 - **Turn it on** under the LR Scheduler: **Masked loss (subject)**, with **Background weight** (0.1 by default, from 0 to 1). The background is not ignored completely: with 0 the LoRA can leave halos or odd backgrounds; higher learns more of the setting (light, mood). The loss is normalised by the weights, so the learning rate means the same as without the mask.
 - **The masks** are made with the same crop as the pre-cache, at the resolution of each latent, and saved in the pre-cache folder (`*_submask.pt`): only the images that change are made again, so the pre-cache does not need to be run again. It takes about a second per image and ~80 MB of VRAM, before the model loads. **Subject masks**, above the previews, shows a sheet with all of them (bright: what the LoRA learns; dark blue: background); click it to open it full size. The console says how much of the image the subject covers on average.
 - It does not slow the training down, and it combines with Output preservation.
-- **Trainers:** the same as Output preservation (Z-Image, Anima, Anima 2.9B, FLUX.1 Dev, FLUX.2 Klein 9B, FLUX.3 Image Klein, Qwen-Image 2.1, Qwen-Image 2512, Krea 2, Fibo 2.0, Ideogram 4, Ming-Image, MOSS-Image, ERNIE-Image and SDXL). If an image of the dataset is not found (for example in edit pairs), that batch is trained without the mask.
+- **Trainers:** the same as Output preservation (Z-Image, Anima, Anima 2.9B, FLUX.1 Dev, FLUX.2 Klein 9B, FLUX.3 Image Klein, Qwen-Image 2.1, Qwen-Image 2512, Krea 2, Fibo 2.0, Ideogram 4, Ideogram 4.6, Ming-Image, MOSS-Image, ERNIE-Image and SDXL). If an image of the dataset is not found (for example in edit pairs), that batch is trained without the mask.
 - New libraries: `timm` and `kornia` (for BiRefNet); the updater installs them.
 
 The option checkboxes under the LR Scheduler (New LR curve on resume, Output preservation, Masked loss) sit in two columns, with the fields of each option below them.
@@ -1065,6 +1071,22 @@ The official image-edit task works at 1024: 512 and 768 are out of its distribut
 | LoRA strength in ComfyUI | 1.0 |
 | Speed and VRAM, **Auto** profile | ~5.7 s/step (~1 h 35 min for 1,000 steps plus previews) and ~10 GB at 1024²; ~11 GB during previews with CFG on a 16 GB card |
 
+### Ideogram 4.6 — image and edit LoRAs
+
+- Trains on the official **Ideogram 4.6 dev NF4** release (9.3B). Like Ideogram 4 it is a single-stream transformer; ours gives the same output as Ideogram's code (difference 0.0, with and without reference images). The repo is gated: accept the license on [its page](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-nf4) and add your Hugging Face token.
+- **Normal LoRAs** (characters, objects, styles): one image + one caption each, as plain text or Ideogram's JSON.
+- **Edit LoRAs**: pairs named `name_before.png` / `name_after.png` plus the instruction in `name.txt`. Choose **LoRA Type → Edit**. The before goes into the transformer as reference tokens, as in the official pipeline, and the loss is computed only on the after. Up to 4 **Edit Preview Reference Images**; pick before images that are **not** in the dataset to see whether the effect generalizes.
+- **Captioner:** Qwen3-VL-8B NF4, as in [Ideogram 4](#ideogram-4--image-loras): **JSON** (a box for every subject, object and text, plus the OCR pass), **JSON detailed** and **Natural language**. In edit mode, with a JSON style each pair gets Ideogram 4.6's official `instruction_caption` (what changes and what stays, in content and style), and with Natural a single sentence.
+- **Previews:** without CFG, with the official 12-step schedule, so there is no unconditional transformer to load. Training samples the timesteps with Ideogram 4.6's own LoRA recipe, not Ideogram 4's.
+- **From 8 GB of VRAM:** **VRAM Profile**, **Resident Blocks**, **Block Swap Storage** and **RAM Limit**, as in [FLUX.2 Klein 9B](#flux2-klein-9b--image-and-edit-loras). **FP16** gives the same losses and previews as BF16, so **Auto** uses it on cards without BF16.
+- **DoRA NormFix:** the export uses the row norms of the original BF16 weights (`dora_norms.safetensors`), downloaded the first time you train with DoRA.
+- The LoRA is exported with ComfyUI's own layer names (`attention.qkv`, `attention.o`), as in Ideogram 4.
+
+| Measured (RTX 5080) | |
+| :--- | :--- |
+| Normal LoRA, 512², everything in VRAM | 1.7 s/step, 9.1 GB peak |
+| 8 GB profile with block swap and DoRA, 512² | 3.4 s/step, 4.8 GB peak |
+
 ### SDXL — Base, Pony, Illustrious, NoobAI, Juggernaut, RealVis or your own checkpoint
 
 - **Base Model** picks what the LoRA is trained on. Each preset is downloaded the first time (~7 GB) into `Models/SDXL-Models/`:
@@ -1355,7 +1377,7 @@ AcademiaSD_LoRAlab-TrainerStudio/
 └── settings/                         # Your settings, HF token, network.json and ui.json (created on first use, never uploaded)
 ```
 
-Models (`Krea-2-NF4`, `LTX23-NF4`, `LTX25-NF4`, `MiniMax-H3-NF4`, `Qwen-Image21-NF4`, `Z-Image_NF4`, `Anima-Base`, `Anima-2.9B`, `FLUX.1-Dev_NF4`, `FLUX.2-Klein-9B_NF4`, `FLUX.3-Image-Klein_NF4`, `Ideogram4-NF4`, `MOSS-Image-NF4`, `Ming-Image_NF4`, `Fibo2_Dev-NF4`, `Wan22-T2V-A14B-NF4`, `SDXL-Models`, captioners) are created inside `Models/` on first use, and the caches and the LoRA outputs inside `Cache_Data/` and `Outputs/`. Legacy folders in the project root are moved into these folders automatically. A collision keeps both folders and prints a warning, so nothing is overwritten.
+Models (`Krea-2-NF4`, `LTX23-NF4`, `LTX25-NF4`, `MiniMax-H3-NF4`, `Qwen-Image21-NF4`, `Z-Image_NF4`, `Anima-Base`, `Anima-2.9B`, `FLUX.1-Dev_NF4`, `FLUX.2-Klein-9B_NF4`, `FLUX.3-Image-Klein_NF4`, `Ideogram4-NF4`, `Ideogram46-NF4`, `MOSS-Image-NF4`, `Ming-Image_NF4`, `Fibo2_Dev-NF4`, `Wan22-T2V-A14B-NF4`, `SDXL-Models`, captioners) are created inside `Models/` on first use, and the caches and the LoRA outputs inside `Cache_Data/` and `Outputs/`. Legacy folders in the project root are moved into these folders automatically. A collision keeps both folders and prints a warning, so nothing is overwritten.
 
 ---
 
@@ -1383,6 +1405,7 @@ The code is released under the **MIT License**. The models keep their own licens
 | Moss-Image-Edit LoRA (chinoll, downloaded at run time) | GPL-3.0 (the project's license; no separate license is given for the weights) |
 | Boogu-Image-0.1-Edit | Apache 2.0 |
 | Ideogram 4 | Ideogram Non-Commercial Model Agreement — non-commercial; LoRAs are model derivatives under the same license |
+| Ideogram 4.6 | Ideogram 4.6 Non-Commercial License — non-commercial; LoRAs are model derivatives under the same license |
 | SDXL Base 1.0, RealVisXL V5.0 | CreativeML Open RAIL++-M |
 | Pony Diffusion V6 XL, Illustrious XL v0.1, NoobAI-XL 1.1 | Fair AI Public License 1.0-SD |
 | Juggernaut XI v11 | CC BY-NC-ND 4.0 — non-commercial |
