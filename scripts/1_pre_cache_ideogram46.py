@@ -41,8 +41,9 @@ except Exception:
 # NF4 en CPU (prompt manual durante el entrenamiento): bitsandbytes avisa de que no usa el kernel rápido.
 warnings.filterwarnings("ignore", message=".*is not aligned for fast kernel.*")
 
-# Repo oficial en NF4 (transformer y text encoder ya cuantizados por Ideogram).
-HF_REPO_ID = "ideogram-ai/Ideogram-4.6-dev-nf4"
+# Copia sin cambios del repo oficial ideogram-ai/Ideogram-4.6-dev-nf4 (transformer y text encoder ya
+# cuantizados por Ideogram), sin el gate de licencia: no hace falta token. La licencia de Ideogram sigue.
+HF_REPO_ID = "AcademiaSD/Ideogram-4.6-dev-NF4-for-LoRA-Training"
 
 # ── DEFAULTS / VALORES POR DEFECTO ──────────────────────────────────────────
 DEFAULTS = {
