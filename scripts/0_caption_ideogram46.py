@@ -90,6 +90,87 @@ DEFAULTS = {
 
 JSON_MAX_TOKENS = 4096
 
+# Prompts de los estilos JSON, los mismos de la interfaz: si los ajustes no traen uno (o traen el de
+# texto normal), el modelo escribiría prosa y no habría caption de Ideogram.
+JSON_PROMPTS = {
+    "json": (
+        "Write a structured JSON caption of this image for the Ideogram 4.6 image model. Output ONE minified "
+        "JSON object on a single line (no line breaks, no indentation, no markdown, no comments), with the ke"
+        "ys in this order:\n{\"high_level_description\":\"...\",\"style_description\":{...},\"compositional_deconstru"
+        "ction\":{\"background\":\"...\",\"elements\":[...]}}\n\nhigh_level_description: one sentence, at most 50 word"
+        "s, that starts with the main subject and names the medium (photograph, illustration, painting, 3D re"
+        "nder, graphic design...). No \"this image shows\".\n\nstyle_description: for a photograph use exactly th"
+        "e keys aesthetics, lighting, photo, medium, color_palette, with medium \"photograph\" and photo descri"
+        "bing the camera, lens and framing you see, e.g. \"50mm lens, eye-level, medium shot, shallow depth of"
+        " field\". For anything else use exactly aesthetics, lighting, medium, art_style, color_palette, with "
+        "medium one of illustration, painting, 3d_render, graphic_design, anime, pixel_art. color_palette: 3 "
+        "to 8 uppercase #RRGGBB colors that dominate the image.\n\nbackground: only the scene shell: sky, cloud"
+        "s, horizon, distant scenery, weather, the floor or ground surface, walls or studio backdrop, ambient"
+        " light. Never people, animals, furniture, vehicles, signs or other objects that could be placed one "
+        "by one.\n\nelements: one element for every distinct person, animal, object and every piece of legible "
+        "text you can see, the main subject first, then every text element, then the other objects from most "
+        "to least important. Include small secondary objects too (cups, glasses, bags, plants, lamps, vehicle"
+        "s, signs, icons). Every sign, poster, label, shop name or screen with readable characters is a text "
+        "element, with the characters copied exactly in their own script (Korean, Chinese, Japanese and Arabi"
+        "c stay as they are). At most 40 elements, and each one appears only once: never repeat an element, a"
+        " box or a description; when every element is written, close the list. A dense group of similar thing"
+        "s (a crowd far away, a shelf of books, a row of identical vases, a pile of fruit) is ONE element for"
+        " the whole group, and the repeated parts of one thing (fence posts, windows of a facade, tiles, bric"
+        "ks, steps, lights of a chandelier) are described inside one element, never listed one by one. No ele"
+        "ment covers the whole frame or describes the whole scene: that is the background or the high_level_d"
+        "escription. A single subject is ONE element: a person's hair, clothes, accessories and anything they"
+        " hold go inside that person's desc, not as separate elements. Never make elements for the sky, the g"
+        "round or the walls.\n- Object: {\"type\":\"obj\",\"bbox_2d\":[x1,y1,x2,y2],\"desc\":\"...\"}\n- Text: {\"type\":\"t"
+        "ext\",\"bbox_2d\":[x1,y1,x2,y2],\"text\":\"exact characters, use \\n for line breaks\",\"desc\":\"font style, w"
+        "eight, color and position\"}\ndesc: 25 to 60 words (never more than 60), starting with what the elemen"
+        "t is, then color, material, shape, pose, expression and position relative to other elements. Describ"
+        "e what is physically visible; avoid words like stunning, vibrant, radiant, luminous; do not mention "
+        "shadows, bokeh, focus or lens inside a desc.\n\nbbox_2d: the tight box around the element in THIS imag"
+        "e, [x1, y1, x2, y2] with x from left (0) to right (1000) and y from top (0) to bottom (1000) of the "
+        "image. Every box must match where the element really is."
+    ),
+    "json_detailed": (
+        "Write a structured JSON caption of this image for the Ideogram 4.6 image model. Output ONE minified "
+        "JSON object on a single line (no line breaks, no indentation, no markdown, no comments), with the ke"
+        "ys in this order:\n{\"high_level_description\":\"...\",\"style_description\":{...},\"compositional_deconstru"
+        "ction\":{\"background\":\"...\",\"elements\":[...]}}\n\nhigh_level_description: one sentence, at most 50 word"
+        "s, that starts with the main subject and names the medium (photograph, illustration, painting, 3D re"
+        "nder, graphic design...). No \"this image shows\".\n\nstyle_description: for a photograph use exactly th"
+        "e keys aesthetics, lighting, photo, medium, color_palette, with medium \"photograph\" and photo descri"
+        "bing the camera, lens and framing you see, e.g. \"50mm lens, eye-level, medium shot, shallow depth of"
+        " field\". For anything else use exactly aesthetics, lighting, medium, art_style, color_palette, with "
+        "medium one of illustration, painting, 3d_render, graphic_design, anime, pixel_art. color_palette: 3 "
+        "to 8 uppercase #RRGGBB colors that dominate the image.\n\nbackground: only the scene shell: sky, cloud"
+        "s, horizon, distant scenery, weather, the floor or ground surface, walls or studio backdrop, ambient"
+        " light. Never people, animals, furniture, vehicles, signs or other objects that could be placed one "
+        "by one.\n\nelements: one element for every distinct person, animal, object and every piece of legible "
+        "text you can see, the main subject first, then every text element, then the other objects from most "
+        "to least important. Include small secondary objects too (cups, glasses, bags, plants, lamps, vehicle"
+        "s, signs, icons). Every sign, poster, label, shop name or screen with readable characters is a text "
+        "element, with the characters copied exactly in their own script (Korean, Chinese, Japanese and Arabi"
+        "c stay as they are). At most 60 elements, and each one appears only once: never repeat an element, a"
+        " box or a description; when every element is written, close the list. A dense group of similar thing"
+        "s (a crowd far away, a shelf of books, a row of identical vases, a pile of fruit) is ONE element for"
+        " the whole group, and the repeated parts of one thing (fence posts, windows of a facade, tiles, bric"
+        "ks, steps, lights of a chandelier) are described inside one element, never listed one by one. No ele"
+        "ment covers the whole frame or describes the whole scene: that is the background or the high_level_d"
+        "escription. For every person and animal, first add ONE element for the whole subject, then a separat"
+        "e element with its own tight box for EACH visible part: head, face, hair, eyes, eyebrows, nose, mout"
+        "h, ears, neck, each hand, each arm, each leg, each foot, tail, wings; then one element for EACH clot"
+        "hing item (shirt, jacket, dress, trousers, shoes, hat...) and EACH accessory (glasses, earrings, nec"
+        "klace, watch, bag...). Name in each desc whose part it is, e.g. 'Nose of the woman in the red dress'"
+        ". Large objects can also be split into their main parts (wheels and doors of a car, screen of a lapt"
+        "op). Never make elements for the sky, the ground or the walls.\n- Object: {\"type\":\"obj\",\"bbox_2d\":[x1"
+        ",y1,x2,y2],\"desc\":\"...\"}\n- Text: {\"type\":\"text\",\"bbox_2d\":[x1,y1,x2,y2],\"text\":\"exact characters, us"
+        "e \\n for line breaks\",\"desc\":\"font style, weight, color and position\"}\ndesc: 25 to 60 words (never m"
+        "ore than 60), starting with what the element is, then color, material, shape, pose, expression and p"
+        "osition relative to other elements. Describe what is physically visible; avoid words like stunning, "
+        "vibrant, radiant, luminous; do not mention shadows, bokeh, focus or lens inside a desc.\n\nbbox_2d: th"
+        "e tight box around the element in THIS image, [x1, y1, x2, y2] with x from left (0) to right (1000) "
+        "and y from top (0) to bottom (1000) of the image. Every box must match where the element really is."
+    ),
+}
+
 OCR_PROMPT = (
     "Read every piece of legible text in this image: signs, shop names, posters, labels, screens, prices, logos "
     "with letters, license plates. Go through the whole image from left to right and from top to bottom. Each "
@@ -132,7 +213,7 @@ HF_REPO_ID = "AcademiaSD/Qwen-Image-2.1-NF4-for-LoRA-Training"
 
 def read_json(path):
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             return json.load(f)
     except Exception:
         return {}
@@ -145,6 +226,13 @@ def load_config():
         if precache.get(key):
             cfg[key] = precache[key]
     cfg.update({k: v for k, v in read_json(CONFIG_PATH).items() if v != ""})
+    style = str(cfg.get("caption_style", "json"))
+    if style.startswith("json"):
+        key = style if style in JSON_PROMPTS else "json"
+        prompt = str(cfg.get("caption_prompt_" + key) or cfg.get("caption_prompt") or "")
+        if "compositional_deconstruction" not in prompt:
+            prompt = JSON_PROMPTS[key]
+        cfg["caption_prompt"] = prompt
     return cfg
 
 
@@ -403,7 +491,15 @@ def caption_pair(model, processor, images, cfg):
     """Instrucción de un par (antes, después): JSON instruction_caption o una frase, según el estilo."""
     temperature = float(cfg["temperature"])
     if cfg["caption_style"].startswith("json"):
-        return instruction_caption(loads_caption(generate(model, processor, images, EDIT_JSON_PROMPT, 2048, temperature), required="high_level_instruction"))
+        reply = generate(model, processor, images, EDIT_JSON_PROMPT, 2048, temperature)
+        try:
+            return instruction_caption(loads_caption(reply, required="high_level_instruction"))
+        except ValueError:
+            reply = generate(model, processor, images, EDIT_JSON_PROMPT, 2048, 0.0)
+            try:
+                return instruction_caption(loads_caption(reply, required="high_level_instruction"))
+            except ValueError as e:
+                raise ValueError(f"{e} -> {' '.join(reply.split())[:160]!r}") from None
     return clean_caption(generate(model, processor, images, cfg["caption_edit_prompt"], int(cfg["max_new_tokens"]), temperature))
 
 
@@ -411,7 +507,17 @@ def caption_image(model, processor, image, prompt, cfg):
     temperature = float(cfg["temperature"])
     if not cfg["caption_style"].startswith("json"):
         return clean_caption(generate(model, processor, image, prompt, int(cfg["max_new_tokens"]), temperature))
-    data = loads_caption(generate(model, processor, image, prompt, JSON_MAX_TOKENS, temperature))
+    reply = generate(model, processor, image, prompt, JSON_MAX_TOKENS, temperature)
+    try:
+        data = loads_caption(reply)
+    except ValueError:
+        # Con temperatura a veces sale una respuesta rota: un segundo intento sin azar.
+        reply = generate(model, processor, image, prompt, JSON_MAX_TOKENS, 0.0)
+        try:
+            data = loads_caption(reply)
+        except ValueError as e:
+            head = " ".join(reply.split())[:160]
+            raise ValueError(f"{e} -> {head!r}") from None
     texts = loads_list(generate(model, processor, image, OCR_PROMPT, 2048, temperature))
     return ideogram_caption(data, texts)
 
