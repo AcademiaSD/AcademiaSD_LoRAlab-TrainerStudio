@@ -1,5 +1,6 @@
 import os
 import random
+import zlib
 
 _MASK64 = 0xFFFFFFFFFFFFFFFF
 
@@ -41,6 +42,10 @@ class BucketEpochSampler:
     def _epoch_len(self):
         bs = max(1, int(self.batch_size))
         return sum((len(items) + bs - 1) // bs for items in self._buckets.values())
+
+    def epoch_of(self, step):
+        # Época a la que pertenece un paso (contado desde 0), con el tamaño de batch actual.
+        return max(0, int(step)) // self._epoch_len()
 
     def _build_epoch(self, rng):
         if not self._buckets:
@@ -144,3 +149,18 @@ class FlatEpochSampler:
 
     def __bool__(self):
         return bool(self._entries)
+
+
+def sigma_band(seed, name, epoch, bands=3):
+    """Franja de ruido de una imagen en una época (issue 108).
+
+    Cada imagen recorre todas las franjas, en orden aleatorio, una vez cada `bands` épocas: así no
+    le tocan tres sigmas altos o tres bajos seguidos. Depende solo de (seed, imagen, época), y por
+    eso reanudar da las mismas franjas sin guardar nada.
+    """
+    bands = max(1, int(bands))
+    cycle, pos = divmod(max(0, int(epoch)), bands)
+    order = list(range(bands))
+    key = zlib.crc32(os.fspath(name).encode("utf-8"))
+    random.Random(_epoch_seed((int(seed) & _MASK64) ^ (key << 32), cycle)).shuffle(order)
+    return order[pos]
