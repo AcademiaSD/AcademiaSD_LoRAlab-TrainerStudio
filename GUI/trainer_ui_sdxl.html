@@ -1309,6 +1309,8 @@
 
         function appendTerminal(text, replace = false, extraClass = '') {
             const term = document.getElementById('terminal');
+            // Solo baja sola si ya estabas abajo: si subes a leer, no te devuelve al final (issue 108).
+            const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 40;
             // Barras de progreso con nombre ("Fetching 256 files: 26%|..."): varias a la vez (descargas) se
             // actualizan cada una en su línea en vez de apilarse.
             const bar = extraClass ? null : text.match(/^\s*([^:|\[]{3,60}):.*(\d%\||█|\| [\d.]+[kMGT]?B$)/);
@@ -1317,7 +1319,7 @@
                 const same = [...term.children].slice(-8).find(el => el.dataset.bar === label);
                 if (same) {
                     same.innerText = text;
-                    term.scrollTop = term.scrollHeight;
+                    if (atBottom) term.scrollTop = term.scrollHeight;
                     return;
                 }
                 replace = false;
@@ -1333,7 +1335,7 @@
                 if (label) div.dataset.bar = label;
                 term.appendChild(div);
             }
-            term.scrollTop = term.scrollHeight;
+            if (atBottom) term.scrollTop = term.scrollHeight;
         }
 
         let consoleSince = 0;

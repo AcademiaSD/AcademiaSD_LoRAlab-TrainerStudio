@@ -11,6 +11,7 @@ settings/trainer_console_<id>.log en disco).
 Un entrenador abierto por la cola en otro puerto (LORALAB_TRAINER_PORT) escribe su propio
 trainer_console_<id>_<puerto>.log, y status() dice por qué paso va (Step N/M o [N/M] de la pre-caché).
 """
+import shutil
 import json
 import os
 import queue
@@ -189,11 +190,26 @@ class TrainerStream:
                     pass
                 self._log = None
 
+    def _echo(self, text, replace):
+        # Barra de progreso en la consola del servidor (issue 108): se reescribe con "\r" en la misma
+        # línea, recortada al ancho de la ventana (si se parte en dos, "\r" solo vuelve a la segunda y
+        # cada paso acaba en una línea nueva) y con espacios para borrar lo que sobre de la anterior.
+        # Una línea normal después de la barra empieza en la línea siguiente, sin pisarla.
+        if replace:
+            width = max(20, shutil.get_terminal_size((120, 20)).columns - 1)
+            line = text[:width]
+            pad = " " * max(0, getattr(self, "_echo_len", 0) - len(line))
+            print("\r" + line + pad, end="", flush=True)
+            self._echo_open, self._echo_len = True, len(line)
+        else:
+            print(("\n" if getattr(self, "_echo_open", False) else "") + text, flush=True)
+            self._echo_open, self._echo_len = False, 0
+
     def _emit(self, text, replace=False):
         # La copia en la consola del servidor es secundaria: sin consola (servidor de un trabajo de la
         # cola, salida a un archivo) puede no admitir "█░" y no debe tumbar el entrenamiento.
         try:
-            print(text, end="\r" if replace else "\n", flush=True)
+            self._echo(text, replace)
         except (UnicodeEncodeError, OSError, ValueError):
             pass
         m = STEP_RE.search(text) or ITEM_RE.match(text)

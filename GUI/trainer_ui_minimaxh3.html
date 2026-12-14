@@ -2438,6 +2438,8 @@
 
         function appendTerminal(text, replace = false, extraClass = '') {
             const term = document.getElementById('terminal');
+            // Solo baja sola si ya estabas abajo: si subes a leer, no te devuelve al final (issue 108).
+            const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 40;
             if (replace && term.lastElementChild) {
                 term.lastElementChild.innerText = text;
                 if (extraClass) term.lastElementChild.className = `terminal-line ${extraClass}`;
@@ -2447,7 +2449,7 @@
                 div.innerText = text;
                 term.appendChild(div);
             }
-            term.scrollTop = term.scrollHeight;
+            if (atBottom) term.scrollTop = term.scrollHeight;
         }
 
         let consoleSince = 0;
