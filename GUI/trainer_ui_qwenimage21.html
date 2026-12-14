@@ -689,6 +689,10 @@
                         </div>
                     </div>
 
+                    <div id="edit_custom_hint" style="display:none; font-size:0.72rem; color:var(--text-muted); margin-top:-2px; margin-bottom:6px; line-height:1.35;">
+                        Edit LoRA: to preview your own 'before' image, choose <b>Custom prompt</b>. The other modes use the dataset pairs.
+                    </div>
+
                     <!-- CAMPO PROMPT MANUAL (SE MUESTRA SOLO EN MODO CUSTOM) -->
                     <div class="form-group" id="custom_prompt_container" style="display:none; margin-top: 4px;">
                         <label style="color:#38bdf8; font-weight:600;">Custom Preview Prompt:</label>
@@ -917,6 +921,7 @@
         function applyLoraType() {
             const edit = document.getElementById('lora_type').value === 'edit';
             document.getElementById('edit_image_container').style.display = edit ? 'block' : 'none';
+            syncEditHint();
             syncPreviewAspectForEdit();
         }
 
@@ -931,7 +936,16 @@
             syncPreviewSize();
         }
 
+        // En edición, la imagen 'antes' propia solo se elige en Custom prompt: avisa en los otros modos (issue 109).
+        function syncEditHint() {
+            const hint = document.getElementById('edit_custom_hint');
+            if (!hint) return;
+            const edit = document.getElementById('lora_type').value === 'edit';
+            hint.style.display = edit && document.getElementById('train_preview_caption_mode').value !== 'custom' ? 'block' : 'none';
+        }
+
         function toggleCaptionMode(mode) {
+            syncEditHint();
             const container = document.getElementById('custom_prompt_container');
             if (mode === 'custom') {
                 container.style.display = 'block';
