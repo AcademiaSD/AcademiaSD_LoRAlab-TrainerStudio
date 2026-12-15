@@ -151,15 +151,22 @@ class FlatEpochSampler:
         return bool(self._entries)
 
 
-def sigma_band(seed, name, epoch, bands=3):
+def sigma_band(seed, name, epoch, bands=3, start_epochs=0, start_band=0):
     """Franja de ruido de una imagen en una época (issue 108).
 
     Cada imagen recorre todas las franjas, en orden aleatorio, una vez cada `bands` épocas: así no
     le tocan tres sigmas altos o tres bajos seguidos. Depende solo de (seed, imagen, época), y por
     eso reanudar da las mismas franjas sin guardar nada.
+
+    Con start_epochs > 0, las primeras épocas usan todas la franja start_band (0 = la de menos
+    ruido) y la rotación empieza después.
     """
     bands = max(1, int(bands))
-    cycle, pos = divmod(max(0, int(epoch)), bands)
+    epoch = max(0, int(epoch))
+    start_epochs = max(0, int(start_epochs or 0))
+    if epoch < start_epochs:
+        return min(max(0, int(start_band or 0)), bands - 1)
+    cycle, pos = divmod(epoch - start_epochs, bands)
     order = list(range(bands))
     key = zlib.crc32(os.fspath(name).encode("utf-8"))
     random.Random(_epoch_seed((int(seed) & _MASK64) ^ (key << 32), cycle)).shuffle(order)

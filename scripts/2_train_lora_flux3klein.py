@@ -92,6 +92,10 @@ DEFAULTS = {
     "seed": 42,
     "preview_seed": -1,
     "timestep_sampling": "shift",
+    "sigma_bands": False,
+    "sigma_band_count": 3,
+    "sigma_start_epochs": 0,
+    "sigma_start_band": 0,
     "preview_every": 0,
     "preview_steps": 28,
     "preview_cfg": 3.5,
@@ -159,6 +163,11 @@ SAVE_EVERY        = cfg.get("save_every",        DEFAULTS["save_every"])
 SEED              = cfg.get("seed",              DEFAULTS["seed"])
 PREVIEW_SEED      = int(cfg.get("preview_seed") if cfg.get("preview_seed") is not None else DEFAULTS["preview_seed"])
 TIMESTEP_SAMPLING = cfg.get("timestep_sampling", DEFAULTS["timestep_sampling"])
+SIGMA_BANDS       = bool(cfg.get("sigma_bands", DEFAULTS["sigma_bands"]))
+# 2-5 franjas; más no aporta (issue 108). Las primeras SIGMA_START_EPOCHS épocas, solo SIGMA_START_BAND.
+SIGMA_BAND_COUNT  = min(5, max(2, int(cfg.get("sigma_band_count") or DEFAULTS["sigma_band_count"])))
+SIGMA_START_EPOCHS = max(0, int(cfg.get("sigma_start_epochs") or 0))
+SIGMA_START_BAND  = min(SIGMA_BAND_COUNT - 1, max(0, int(cfg.get("sigma_start_band") or 0)))
 PREVIEW_EVERY     = int(cfg.get("preview_every", DEFAULTS["preview_every"]) or 0)   # null (campo vacío) = 0, sin previews
 PREVIEW_STEPS     = cfg.get("preview_steps",     DEFAULTS["preview_steps"])
 PREVIEW_CFG       = cfg.get("preview_cfg",       DEFAULTS["preview_cfg"])
@@ -194,6 +203,9 @@ print(f"  {t('Preview'):<22}: {t('Mode')}={PREVIEW_CAPTION_MODE} | Prompt='{PREV
 print(f"  {t('Preview Every'):<22}: {PREVIEW_EVERY} | {t('Preview Steps')} {PREVIEW_STEPS} | CFG {PREVIEW_CFG} | {t('Preview Size')} {PREVIEW_SIZE or t('Training')}")
 print(f"  {t('Seed'):<22}: {SEED} ({t('random') if SEED <= 0 else t('fixed')})")
 print(f"  {t('Preview Seed'):<22}: {PREVIEW_SEED if PREVIEW_SEED > 0 else t('(uses seed)')}")
+print(f"  {t('Balanced noise'):<22}: " + (t('OFF') if not SIGMA_BANDS else
+      t('ON ({n} bands)', n=SIGMA_BAND_COUNT) + ("" if not SIGMA_START_EPOCHS else
+      " | " + t('first {e} epochs only band {b}', e=SIGMA_START_EPOCHS, b=SIGMA_START_BAND + 1))))
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 RESUME_DIR = os.path.join(OUTPUT_DIR, "resume_checkpoint")
@@ -286,8 +298,15 @@ def ensure_model_downloaded(local_path, repo_id):
     return downloaded_path
 
 
-def sample_sigma(batch_size, device):
-    if TIMESTEP_SAMPLING == "logit_normal":
+def sample_sigma(batch_size, device, bands=None):
+    if bands is not None:
+        # Balanced noise levels (issue 108): cada muestra cae en su franja (de menos a más ruido) de la
+        # MISMA distribución de siempre, cortada por cuantiles. Como cada imagen pasa por todas las
+        # franjas, el reparto global de sigmas no cambia; solo deja de repetirse la misma franja.
+        b = torch.tensor(bands, device=device, dtype=torch.float32)
+        p = ((b + torch.rand(batch_size, device=device)) / SIGMA_BAND_COUNT).clamp(1e-6, 1 - 1e-6)
+        u = torch.sigmoid(torch.special.ndtri(p)) if TIMESTEP_SAMPLING == "logit_normal" else p
+    elif TIMESTEP_SAMPLING == "logit_normal":
         u = torch.sigmoid(torch.randn(batch_size, device=device))
     else:
         u = torch.rand(batch_size, device=device)
@@ -973,6 +992,8 @@ def train_flux3klein():
         run_preview(model, scheduler, sample, neg, (H, W), step)
 
     sampler = dataset_sampler.BucketEpochSampler(buckets, BATCH_SIZE, seed=SEED)
+    # Con Seed aleatoria las franjas también lo son, pero no se repiten al reanudar.
+    band_seed = SEED if SEED > 0 else random.randint(1, 2**31 - 1)
     step = start_step
     try:
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
@@ -1001,7 +1022,12 @@ def train_flux3klein():
             latent_packed = pack_latents(latents)
             B = latent_packed.shape[0]
 
-            sigma  = sample_sigma(B, "cuda")
+            bands = None
+            if SIGMA_BANDS:
+                epoch = sampler.epoch_of(step - 1)
+                bands = [dataset_sampler.sigma_band(band_seed, n, epoch, SIGMA_BAND_COUNT,
+                                                    SIGMA_START_EPOCHS, SIGMA_START_BAND) for n in names]
+            sigma  = sample_sigma(B, "cuda", bands)
             noise  = torch.randn_like(latent_packed)
             t_exp  = sigma.view(-1, 1, 1)
 

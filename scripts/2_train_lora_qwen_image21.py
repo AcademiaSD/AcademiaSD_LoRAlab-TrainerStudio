@@ -82,6 +82,9 @@ DEFAULTS = {
     "preview_seed": -1,
     "timestep_sampling": "shift",
     "sigma_bands": False,
+    "sigma_band_count": 3,
+    "sigma_start_epochs": 0,
+    "sigma_start_band": 0,
     "preview_every": 0,
     "preview_steps": 30,
     "preview_cfg": 3.0,
@@ -153,7 +156,10 @@ SEED              = cfg.get("seed",              DEFAULTS["seed"])
 PREVIEW_SEED      = int(cfg.get("preview_seed") if cfg.get("preview_seed") is not None else DEFAULTS["preview_seed"])
 TIMESTEP_SAMPLING = cfg.get("timestep_sampling", DEFAULTS["timestep_sampling"])
 SIGMA_BANDS       = bool(cfg.get("sigma_bands", DEFAULTS["sigma_bands"]))
-SIGMA_BAND_COUNT  = 3
+# 2-5 franjas; más no aporta (issue 108). Las primeras SIGMA_START_EPOCHS épocas, solo SIGMA_START_BAND.
+SIGMA_BAND_COUNT  = min(5, max(2, int(cfg.get("sigma_band_count") or DEFAULTS["sigma_band_count"])))
+SIGMA_START_EPOCHS = max(0, int(cfg.get("sigma_start_epochs") or 0))
+SIGMA_START_BAND  = min(SIGMA_BAND_COUNT - 1, max(0, int(cfg.get("sigma_start_band") or 0)))
 PREVIEW_EVERY     = int(cfg.get("preview_every", DEFAULTS["preview_every"]) or 0)   # null (campo vacío) = 0, sin previews
 PREVIEW_STEPS     = cfg.get("preview_steps",     DEFAULTS["preview_steps"])
 PREVIEW_CFG       = cfg.get("preview_cfg",       DEFAULTS["preview_cfg"])
@@ -195,7 +201,9 @@ print(f"  {t('Preview'):<22}: {t('Mode')}={PREVIEW_CAPTION_MODE} | Prompt='{PREV
 print(f"  {t('Preview Every'):<22}: {PREVIEW_EVERY} | {t('Preview Steps')} {PREVIEW_STEPS} | CFG {PREVIEW_CFG} | {t('Preview Size')} {PREVIEW_SIZE or t('Training')}")
 print(f"  {t('Seed'):<22}: {SEED} ({t('random') if SEED <= 0 else t('fixed')})")
 print(f"  {t('Preview Seed'):<22}: {PREVIEW_SEED if PREVIEW_SEED > 0 else t('(uses seed)')}")
-print(f"  {t('Balanced noise'):<22}: {t('ON') if SIGMA_BANDS else t('OFF')}")
+print(f"  {t('Balanced noise'):<22}: " + (t('OFF') if not SIGMA_BANDS else
+      t('ON ({n} bands)', n=SIGMA_BAND_COUNT) + ("" if not SIGMA_START_EPOCHS else
+      " | " + t('first {e} epochs only band {b}', e=SIGMA_START_EPOCHS, b=SIGMA_START_BAND + 1))))
 print(f"  {'Turbo LoRA':<22}: {t('ON (strength {s})', s=TURBO_LORA_STRENGTH) if USE_TURBO else t('OFF')}")
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -298,7 +306,7 @@ def calculate_shift(image_seq_len, base_seq_len=256, max_seq_len=8192,
 
 def sample_sigma(batch_size, image_seq_len, device, shift_cfg, bands=None):
     if bands is not None:
-        # Balanced noise levels (issue 108): cada muestra cae en su franja (bajo, medio o alto) de la
+        # Balanced noise levels (issue 108): cada muestra cae en su franja (de menos a más ruido) de la
         # MISMA distribución de siempre, cortada por cuantiles. Como cada imagen pasa por todas las
         # franjas, el reparto global de sigmas no cambia; solo deja de repetirse la misma franja.
         b = torch.tensor(bands, device=device, dtype=torch.float32)
@@ -1081,7 +1089,8 @@ def train_qwen_image21():
             bands = None
             if SIGMA_BANDS:
                 epoch = sampler.epoch_of(step - 1)
-                bands = [dataset_sampler.sigma_band(band_seed, n, epoch, SIGMA_BAND_COUNT) for n in names]
+                bands = [dataset_sampler.sigma_band(band_seed, n, epoch, SIGMA_BAND_COUNT,
+                                                    SIGMA_START_EPOCHS, SIGMA_START_BAND) for n in names]
             sigma  = sample_sigma(B, H * W, "cuda", shift_cfg, bands)
             noise  = torch.randn_like(latent_packed)
             t_exp  = sigma.view(-1, 1, 1)
