@@ -34,6 +34,7 @@ from text_io import read_text_file
 import project_layout
 import remote_access
 import file_transfer
+import native_dialogs
 import queue_link
 import training_metrics
 import preview_prompts
@@ -236,127 +237,6 @@ def save_export_settings():
         req = request.get_json(force=True) or {}
         write_json_file(EXPORT_CONFIG, {"export_models_dir": str(req.get("export_models_dir", "")).strip()})
         return jsonify({"status": "ok", "file": EXPORT_CONFIG.name})
-    except Exception as exc:
-        return jsonify({"status": "error", "error": str(exc)}), 500
-
-
-# =============================================================================
-# REQUESTER NATIVO DE WINDOWS (POPUP SELECCIONAR CARPETA)
-# =============================================================================
-
-@app.route("/api/select-file", methods=["POST"])
-def select_file_native():
-    """Diálogo nativo para elegir una imagen (la de antes de las previews de edición)."""
-    try:
-        initial = str((request.get_json(force=True) or {}).get("initial_path", "")).strip()
-        initial_dir = os.path.dirname(initial) if initial and os.path.exists(os.path.dirname(initial)) else str(BASE_DIR)
-
-        selected_path = None
-        try:
-            import tkinter as tk
-            from tkinter import filedialog
-
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes('-topmost', True)
-            chosen = filedialog.askopenfilename(
-                title=t("Select Image"),
-                initialdir=initial_dir,
-                filetypes=[("Images", "*.png *.jpg *.jpeg *.webp"), ("All files", "*.*")],
-            )
-            root.destroy()
-            if chosen:
-                selected_path = str(Path(chosen).resolve())
-        except Exception:
-            pass
-
-        if not selected_path:
-            try:
-                ps_cmd = (
-                    '[System.Reflection.Assembly]::LoadWithPartialName("System.windows.forms") | Out-Null; '
-                    '$dialog = New-Object System.Windows.Forms.OpenFileDialog; '
-                    '$dialog.Filter = "Images|*.png;*.jpg;*.jpeg;*.webp"; '
-                    f'$dialog.InitialDirectory = "{initial_dir}"; '
-                    'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.FileName }'
-                )
-                creation_flag = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-                output = subprocess.check_output(["powershell", "-command", ps_cmd], text=True, errors="ignore", creationflags=creation_flag).strip()
-                if output:
-                    selected_path = str(Path(output).resolve())
-            except Exception:
-                pass
-
-        if selected_path:
-            return jsonify({"status": "ok", "path": selected_path})
-        return jsonify({"status": "cancelled", "path": None})
-    except Exception as exc:
-        return jsonify({"status": "error", "error": str(exc)}), 500
-
-
-@app.route("/api/select-folder", methods=["POST"])
-def select_folder_native():
-    try:
-        data = request.get_json(force=True) or {}
-        initial_dir = data.get("initial_dir", str(BASE_DIR)).strip()
-        
-        if not initial_dir or not os.path.exists(initial_dir):
-            initial_dir = str(BASE_DIR)
-
-        selected_path = None
-        # Sin diálogo nativo (Linux sin tkinter): la web abre su propio explorador de carpetas.
-        dialog_shown = False
-
-        try:
-            import tkinter as tk
-            from tkinter import filedialog
-            
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes('-topmost', True)
-            # Sin esto el dialogo sale detras de la ventana del navegador y parece
-            # que el boton no hace nada.
-            # Without this the dialog opens behind the browser window and the button
-            # looks like it does nothing.
-            try:
-                root.update()
-                root.focus_force()
-            except Exception:
-                pass
-            
-            chosen = filedialog.askdirectory(
-                title=t("Select Folder"),
-                initialdir=initial_dir
-            )
-            root.destroy()
-            dialog_shown = True
-            if chosen:
-                selected_path = str(Path(chosen).resolve())
-        except Exception:
-            pass
-
-        if not selected_path:
-            try:
-                ps_cmd = (
-                    '[System.Reflection.Assembly]::LoadWithPartialName("System.windows.forms") | Out-Null; '
-                    '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; '
-                    f'$dialog.SelectedPath = "{initial_dir}"; '
-                    'if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.SelectedPath }'
-                )
-                creation_flag = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-                output = subprocess.check_output(["powershell", "-command", ps_cmd], text=True, errors="ignore", creationflags=creation_flag).strip()
-                dialog_shown = True
-                if output:
-                    selected_path = str(Path(output).resolve())
-            except Exception:
-                pass
-
-        if selected_path:
-            return jsonify({"status": "ok", "path": selected_path})
-        if not dialog_shown:
-            return jsonify({"status": "error", "error": t("No native folder dialog")})
-        else:
-            return jsonify({"status": "cancelled", "path": None})
-
     except Exception as exc:
         return jsonify({"status": "error", "error": str(exc)}), 500
 
@@ -975,6 +855,7 @@ def open_browser():
 
 i18n.register(app)
 file_transfer.register(app, get_dataset_dir, get_train_output_dir, DATASET_EXTS)
+native_dialogs.register(app, BASE_DIR, file_mode="image")
 runtime.register(app)
 queue_link.register(app, "fibo2", runtime, TRAIN_CONFIG, PRECACHE_CONFIG)
 training_metrics.register(app, get_train_output_dir)
