@@ -259,16 +259,38 @@
         setTimeout(() => { location.href = '/'; }, 200);
     }
 
-    // Como «Browse» en el entrenador: diálogo nativo y, si no lo hay o se cancela, el explorador web.
+    let _browseNativeBusy = false;
+
     async function browseFolder() {
+        if (_browseNativeBusy) return;
+        _browseNativeBusy = true;
         const current = $('source').value.trim();
+        let openFallback = false;
         try {
-            const res = await fetch('/api/select-folder', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                                            body: JSON.stringify({ initial_dir: current }) });
-            const data = await res.json();
-            if (data.status === 'ok' && data.path) { $('source').value = data.path; loadSource(); return; }
-        } catch (e) {}
-        browseWeb(current);
+            const res = await fetch('/api/select-folder', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ initial_dir: current })
+            });
+            if (!res.ok) {
+                openFallback = true;
+            } else {
+                const data = await res.json();
+                if (data.status === 'ok' && data.path) {
+                    $('source').value = data.path;
+                    loadSource();
+                } else if (data.status === 'cancelled') {
+                    return;
+                } else {
+                    openFallback = true;
+                }
+            }
+        } catch (e) {
+            openFallback = true;
+        } finally {
+            _browseNativeBusy = false;
+        }
+        if (openFallback) browseWeb(current);
     }
 
     async function browseWeb(path) {

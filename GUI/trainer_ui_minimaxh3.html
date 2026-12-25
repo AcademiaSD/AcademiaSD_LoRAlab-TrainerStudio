@@ -1330,6 +1330,7 @@
         let currentEditingFilename = '';
         let browserPath = '';
         let currentBrowserTarget = 'dataset';
+        let _browseNativeBusy = false;
         let currentLoadTarget = 'precache';
         
         let userRequestedStop = false;
@@ -2232,6 +2233,8 @@
         }
 
         async function browseFolderNative(target) {
+            if (_browseNativeBusy) return;
+            _browseNativeBusy = true;
             currentBrowserTarget = target;
             let currentPath = '';
             if (target === 'dataset') currentPath = document.getElementById('dataset_path').value;
@@ -2239,29 +2242,36 @@
             else if (target === 'refmod') currentPath = document.getElementById('refmod_output').value
                                                      || refmodOutputSugerido();
 
+            let openFallback = false;
             try {
                 const res = await fetch('/api/select-folder', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ initial_dir: currentPath })
                 });
-                const data = await res.json();
-                
-                if (data.status === 'ok' && data.path) {
-                    if (target === 'dataset') {
-                        document.getElementById('dataset_path').value = data.path;
-                        loadDatasetInfo();
-                    } else if (target === 'export') {
-                        document.getElementById('export_models_dir').value = data.path;
-                    } else if (target === 'refmod') {
-                        document.getElementById('refmod_output').value = data.path;
-                    }
+                if (!res.ok) {
+                    openFallback = true;
                 } else {
-                    // 'cancelled' (se cerro el dialogo nativo) o 'error' (no hay dialogo
-                    // nativo): se abre el explorador web, que siempre funciona.
-                    openFolderBrowserWeb(target, currentPath);
+                    const data = await res.json();
+                    if (data.status === 'ok' && data.path) {
+                        if (target === 'dataset') {
+                            document.getElementById('dataset_path').value = data.path;
+                            loadDatasetInfo();
+                        } else if (target === 'export') {
+                            document.getElementById('export_models_dir').value = data.path;
+                        } else if (target === 'refmod') {
+                            document.getElementById('refmod_output').value = data.path;
+                        }
+                    } else if (data.status !== 'cancelled') {
+                        openFallback = true;
+                    }
                 }
             } catch (e) {
+                openFallback = true;
+            } finally {
+                _browseNativeBusy = false;
+            }
+            if (openFallback) {
                 openFolderBrowserWeb(target, currentPath);
             }
         }
@@ -3770,6 +3780,7 @@
             if (!path) {
                 if (target === 'dataset') path = document.getElementById('dataset_path').value;
                 else if (target === 'export') path = document.getElementById('export_models_dir').value;
+                else if (target === 'refmod') path = document.getElementById('refmod_output').value || refmodOutputSugerido();
             }
             const res = await fetch(`/api/browse-dir?path=${encodeURIComponent(path)}`);
             const data = await res.json();

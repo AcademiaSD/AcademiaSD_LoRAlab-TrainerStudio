@@ -333,6 +333,7 @@
   "Select Image": "Seleccionar Imagen",
   "Select Folder": "Seleccionar Carpeta",
   "No native folder dialog": "Sin diálogo nativo de carpetas",
+  "No native file dialog": "Sin diálogo nativo de archivos",
   "Please select a target folder.": "Por favor selecciona una carpeta de destino.",
   "Target folder does not exist: {path}": "Carpeta de destino no existe: {path}",
   "Output folder does not exist: {path}": "Carpeta de salida no existe: {path}",
