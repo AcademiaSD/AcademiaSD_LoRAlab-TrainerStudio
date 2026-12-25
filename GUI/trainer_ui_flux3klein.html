@@ -587,6 +587,7 @@
                             <label>Seed (-1 or 0 = Random):</label>
                             <input type="number" id="train_seed" value="42" title="Controls training randomness (image order, noise/timesteps, and weight init). Requires restart to change.">
                         </div>
+                    </div>
 
                     <div class="form-row">
                         <div class="form-group" title="Every image goes through every noise level (from low to high), in random order, once per cycle, so no image gets the same noise level several times in a row. The levels are equal slices of the usual noise distribution, so overall nothing else changes. Read when the training starts or resumes.">
@@ -609,7 +610,6 @@
                             <label>Band:</label>
                             <select id="train_sigma_start_band"></select>
                         </div>
-                    </div>
                     </div>
 
                     <!-- Botones Load JSON y Save JSON -->
