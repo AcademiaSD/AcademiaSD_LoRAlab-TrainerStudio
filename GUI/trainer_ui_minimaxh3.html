@@ -2127,9 +2127,10 @@
         // Reloading during an hour-long run meant losing control of it.
         async function restoreRunningState() {
             try {
-                const st = await (await fetch('/api/status')).json();
+                const st = await (await fetch('/api/status', { cache: 'no-store' })).json();
                 if (!st.running) return;
                 setRunningState(true);
+                if (st.stopping) setStoppingState(true);
                 appendTerminal(
                     '\n[SYSTEM] ' + t('A process is already running ({script}, PID {pid}). The console was detached by the page reload, but the run continues and Stop works.',
                                      { script: st.script, pid: st.pid }) +
@@ -2464,14 +2465,28 @@
 
         let consoleSince = 0;
         let consoleController = null;
+        let isStopping = false;
+        let isStarting = false;
+
+        function setStoppingState(stopping) {
+            isStopping = !!stopping;
+            const stopLabel = document.querySelector('#btn-stop .main-text');
+            if (stopLabel) {
+                stopLabel.textContent = isStopping ? t('Force Stop') : t('Stop Training');
+            }
+        }
 
         // La consola vive en el servidor: al reabrir la página (o abrirla desde otro navegador)
         // se vuelve a enganchar y se repinta lo ya emitido, incluido el paso actual.
         async function attachConsole() {
             if (consoleController) consoleController.abort();
-            consoleController = new AbortController();
+            const myController = new AbortController();
+            consoleController = myController;
+            let receivedDone = false;
+            let aborted = false;
             try {
-                const response = await fetch(`/api/console/stream?since=${consoleSince}`, { signal: consoleController.signal });
+                const response = await fetch(`/api/console/stream?since=${consoleSince}`, { signal: myController.signal });
+                if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder('utf-8');
                 let buffer = '';
@@ -2499,6 +2514,7 @@
                                 totalTargetSteps = parseInt(stepMatch[2]);
                             }
                         } else if (msg.type === 'done') {
+                            receivedDone = true;
                             consoleSince = msg.seq;
                             consoleDone(msg);
                         }
@@ -2506,6 +2522,26 @@
                 }
             } catch (e) {
                 // AbortError al cerrar la pestaña: el entrenamiento sigue en el servidor.
+                if (e && e.name === 'AbortError') aborted = true;
+            }
+            if (receivedDone || aborted || myController.signal.aborted || consoleController !== myController) return;
+            try {
+                const st = await (await fetch('/api/status', { cache: 'no-store' })).json();
+                if (consoleController !== myController) return;
+                if (st.running) {
+                    setStoppingState(!!st.stopping);
+                    setTimeout(() => {
+                        if (consoleController === myController) attachConsole();
+                    }, 1000);
+                } else if (!(typeof window.isQueueHandover === 'function' && window.isQueueHandover())) {
+                    setRunningState(false);
+                    loadPreviews();
+                    checkCheckpointInfo();
+                }
+            } catch (e) {
+                setTimeout(() => {
+                    if (consoleController === myController && isRunning) attachConsole();
+                }, 1000);
             }
         }
 
@@ -2553,6 +2589,8 @@
             document.getElementById('terminal').innerHTML = '';
             consoleSince = 0;
             appendTerminal(`[SYSTEM] ${t('Launching {script}...', { script: scriptName })}`);
+            isStarting = true;
+            setStoppingState(false);
             setRunningState(true);
 
             userRequestedStop = false;
@@ -2576,6 +2614,8 @@
             } catch (err) {
                 appendTerminal(`\n[SYSTEM] ${t('Execution error')}: ${err}`, false, 'term-danger');
                 setRunningState(false);
+            } finally {
+                isStarting = false;
             }
         }
 
@@ -2583,9 +2623,10 @@
         // y el progreso, y sigue enganchado a lo que siga saliendo.
         async function restoreConsole() {
             try {
-                const st = await (await fetch('/api/status')).json();
+                const st = await (await fetch('/api/status', { cache: 'no-store' })).json();
                 if (st.running) {
                     setRunningState(true);
+                    if (st.stopping) setStoppingState(true);
                     attachConsole();
                 }
             } catch (e) {}
@@ -2758,9 +2799,39 @@
         }
 
         async function stopScript() {
+            if (typeof window.cancelQueueHandover === 'function') window.cancelQueueHandover();
+            const force = isStopping;
             userRequestedStop = true;
-            appendTerminal('\n[SYSTEM] ' + t('Sending stop signal...'));
-            await fetch('/api/stop', { method: 'POST' });
+            appendTerminal('\n[SYSTEM] ' + (force ? t('Force stopping process...') : t('Sending stop signal...')));
+            try {
+                const res = await fetch('/api/stop', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ force })
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = await res.json();
+                if (data.status === 'not_running') {
+                    setRunningState(false);
+                    appendTerminal('\n[SYSTEM] ' + t('Process is already stopped.'));
+                } else if (data.status === 'terminating') {
+                    if (isRunning) setStoppingState(true);
+                    appendTerminal('\n[SYSTEM] ' + t('Waiting for clean exit... Click Force Stop to terminate immediately.'));
+                } else if (data.status === 'killed') {
+                    if (isRunning) setStoppingState(true);
+                    appendTerminal('\n[SYSTEM] ' + t('Force stop sent.'));
+                }
+            } catch (e) {
+                appendTerminal('\n[SYSTEM] ' + t('Failed to reach server while stopping.'), false, 'term-danger');
+                try {
+                    const st = await (await fetch('/api/status', { cache: 'no-store' })).json();
+                    if (!st.running) {
+                        setRunningState(false);
+                    } else {
+                        setStoppingState(!!st.stopping);
+                    }
+                } catch (e2) {}
+            }
         }
 
         async function sendToModels() {
@@ -2793,7 +2864,11 @@
             }
         }
 
+        let isRunning = false;
+
         function setRunningState(running) {
+            isRunning = running;
+            if (!running) setStoppingState(false);
             document.getElementById('btn-precache').disabled = running;
             document.getElementById('btn-train').disabled = running;
             document.getElementById('btn-stop').disabled = !running;

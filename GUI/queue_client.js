@@ -440,6 +440,8 @@
     // a esta misma página en unos segundos. Mientras tanto la consola lo dice y Start sigue desactivado, para
     // que no parezca que hay que pulsarlo.
     let handover = null;          // {since}: esperando a que la cola arranque el entrenamiento aquí
+    window.cancelQueueHandover = function () { handover = null; };
+    window.isQueueHandover = function () { return handover !== null; };
     function wrapConsoleDone() {
         const original = window.consoleDone;
         if (typeof original !== 'function' || original.__queue) return;
@@ -472,11 +474,23 @@
         while (handover) {
             await new Promise(r => setTimeout(r, 1000));
             if (!handover) return;
+            if (userStopped()) {
+                handover = null;
+                setRunningState(false);
+                return;
+            }
             let st = null;
             try { st = await (await fetch('/api/status', { cache: 'no-store' })).json(); } catch (e) { continue; }
+            if (!handover) return;
+            if (userStopped()) {
+                handover = null;
+                setRunningState(false);
+                return;
+            }
             if (st.running) {
                 handover = null;
-                try { userRequestedStop = false; lastExecutedStep = 0; totalTargetSteps = 0; } catch (e) {}
+                try { userRequestedStop = false; lastExecutedStep = 0; totalTargetSteps = 0; consoleSince = 0; } catch (e) {}
+                if (typeof setStoppingState === 'function') setStoppingState(!!st.stopping);
                 attachConsole();
                 return;
             }
@@ -500,18 +514,27 @@
     let following = false;
     async function followServer() {
         if (following || document.hidden) return;
-        if (typeof isRunning === 'undefined' || isRunning || typeof attachConsole !== 'function'
+        if (typeof isRunning === 'undefined' || typeof attachConsole !== 'function'
             || typeof setRunningState !== 'function') return;
+        const wasRunning = isRunning && !(typeof isStarting !== 'undefined' && isStarting);
         following = true;
         try {
             const st = await (await fetch('/api/status', { cache: 'no-store' })).json();
-            if (!st.running || isRunning) return;
-            try { userRequestedStop = false; lastExecutedStep = 0; totalTargetSteps = 0; } catch (e) {}
-            if (typeof appendTerminal === 'function') {
-                appendTerminal(`\n[SYSTEM] ${tr('The queue started the {kind} in this trainer.', { kind: (KIND[st.script] || (() => st.script || ''))() })}`);
+            if (!isRunning && st.running) {
+                try { userRequestedStop = false; lastExecutedStep = 0; totalTargetSteps = 0; consoleSince = 0; } catch (e) {}
+                if (typeof appendTerminal === 'function') {
+                    appendTerminal(`\n[SYSTEM] ${tr('The queue started the {kind} in this trainer.', { kind: (KIND[st.script] || (() => st.script || ''))() })}`);
+                }
+                setRunningState(true);
+                if (typeof setStoppingState === 'function') setStoppingState(!!st.stopping);
+                attachConsole();
+            } else if (wasRunning && isRunning && !st.running && !handover) {
+                setRunningState(false);
+                if (typeof loadPreviews === 'function') loadPreviews();
+                if (typeof checkCheckpointInfo === 'function') checkCheckpointInfo();
+            } else if (isRunning && st.running && typeof setStoppingState === 'function') {
+                setStoppingState(!!st.stopping);
             }
-            setRunningState(true);
-            attachConsole();
         } catch (e) {
         } finally {
             following = false;

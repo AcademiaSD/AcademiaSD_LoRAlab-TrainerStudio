@@ -911,30 +911,39 @@ def train_qwen_image21():
     grid = xy_grid.XYGrid(OUTPUT_DIR, CONFIG_PATH, cfg)
     grid.begin(start_step)
 
+    stop_state = {"requested": False, "saving": False, "sig": None, "last_saved": None}
+
     def save_checkpoint_now(current_s):
         if current_s <= 0:
             return
-        print("\n" + t("Saving checkpoint state at step {n}...", n=current_s))
-        os.makedirs(RESUME_DIR, exist_ok=True)
-        model.save_pretrained(RESUME_DIR)
-        # Solo puede quedar uno: los pesos del otro método serían de un entrenamiento anterior.
-        stale = os.path.join(RESUME_DIR, "adapter_model.safetensors" if USE_LOKR else lora_options.LOKR_WEIGHTS)
-        if os.path.exists(stale):
-            os.remove(stale)
-        with open(os.path.join(RESUME_DIR, "lora_options.json"), "w", encoding="utf-8") as f:
-            json.dump({"use_loraplus": USE_LORAPLUS, "loraplus_ratio": LORAPLUS_RATIO}, f)
-        torch.save(optimizer.state_dict(), OPT_FILE)
-        with open(STEP_FILE, "w", encoding="utf-8") as f:
-            f.write(str(current_s))
-        ckpt = os.path.join(OUTPUT_DIR, f"QwenImage21_LoRA_step_{current_s}.safetensors")
-        _export_lora(model, ckpt, current_s)
-        print("✓ " + t("Checkpoint saved at step {n}: {path}", n=current_s, path=ckpt))
+        stop_state["saving"] = True
+        try:
+            print("\n" + t("Saving checkpoint state at step {n}...", n=current_s), flush=True)
+            os.makedirs(RESUME_DIR, exist_ok=True)
+            model.save_pretrained(RESUME_DIR)
+            # Solo puede quedar uno: los pesos del otro método serían de un entrenamiento anterior.
+            stale = os.path.join(RESUME_DIR, "adapter_model.safetensors" if USE_LOKR else lora_options.LOKR_WEIGHTS)
+            if os.path.exists(stale):
+                os.remove(stale)
+            with open(os.path.join(RESUME_DIR, "lora_options.json"), "w", encoding="utf-8") as f:
+                json.dump({"use_loraplus": USE_LORAPLUS, "loraplus_ratio": LORAPLUS_RATIO}, f)
+            torch.save(optimizer.state_dict(), OPT_FILE)
+            with open(STEP_FILE, "w", encoding="utf-8") as f:
+                f.write(str(current_s))
+            ckpt = os.path.join(OUTPUT_DIR, f"QwenImage21_LoRA_step_{current_s}.safetensors")
+            _export_lora(model, ckpt, current_s)
+            print("✓ " + t("Checkpoint saved at step {n}: {path}", n=current_s, path=ckpt), flush=True)
+            stop_state["last_saved"] = current_s
+        finally:
+            stop_state["saving"] = False
 
     def handle_signal(sig, frame):
-        nonlocal last_step_executed
-        print("\n[!] " + t("Stop signal received ({sig}).", sig=sig))
-        save_checkpoint_now(last_step_executed)
-        sys.exit(0)
+        if stop_state["requested"]:
+            return
+        stop_state["requested"] = True
+        stop_state["sig"] = sig
+        if not stop_state["saving"]:
+            raise KeyboardInterrupt
 
     try:
         signal.signal(signal.SIGTERM, handle_signal)
@@ -1061,7 +1070,6 @@ def train_qwen_image21():
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
         while step < TOTAL_STEPS:
             step += 1
-            last_step_executed = step
 
             changes = reload_live_settings()
             if changes:
@@ -1162,10 +1170,13 @@ def train_qwen_image21():
             print(f"\r{progress_line}", end="", flush=True)
             metrics.log(step, step_loss, lora_options.shown_lr(optimizer, lr_at(step)), grad_norm, t_step, TOTAL_STEPS)
             grid.maybe_snapshot(model, step, TOTAL_STEPS)
+            last_step_executed = step
 
             if SAVE_EVERY > 0 and step % SAVE_EVERY == 0:
                 print()
                 save_checkpoint_now(step)
+            if stop_state["requested"]:
+                raise KeyboardInterrupt
 
             if PREVIEW_EVERY > 0 and step % PREVIEW_EVERY == 0:
                 # El servidor codifica en CPU los prompts nuevos: aquí solo se releen los embeddings que cambiaron.
@@ -1177,14 +1188,34 @@ def train_qwen_image21():
                     preview_progress.label(preview_index, len(slots or [None]))
                     make_preview(step, preview_index, preview_slot)
 
-    except (KeyboardInterrupt, SystemExit):
-        save_checkpoint_now(last_step_executed)
+    except (KeyboardInterrupt, SystemExit) as exc:
+        if isinstance(exc, SystemExit) and exc.code not in (None, 0):
+            raise
+        print("\n[!] " + t("Stop signal received ({sig}).", sig=stop_state["sig"] if stop_state["sig"] is not None else "SIGINT"), flush=True)
+        if stop_state["last_saved"] != last_step_executed:
+            save_checkpoint_now(last_step_executed)
+        metrics.close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
         return
 
     print("\n\n" + t("Training completed!"))
     final = os.path.join(OUTPUT_DIR, "QwenImage21_FINAL_LoRA.safetensors")
-    _export_lora(model, final, min(last_step_executed, TOTAL_STEPS))
-    print("✓ " + t("Final LoRA saved to: {path}", path=final))
+    stop_state["saving"] = True
+    try:
+        _export_lora(model, final, min(last_step_executed, TOTAL_STEPS))
+    finally:
+        stop_state["saving"] = False
+    print("✓ " + t("Final LoRA saved to: {path}", path=final), flush=True)
+    if stop_state["requested"]:
+        metrics.close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
+        return
 
     # Rejilla XY final: la misma preview que durante el entrenamiento (make_preview), con los Custom
     # Prompts listos o, sin ellos, la primera muestra del dataset.
@@ -1199,7 +1230,13 @@ def train_qwen_image21():
     grid.run(model, min(last_step_executed, TOTAL_STEPS), [(text, slot, None) for text, slot in xy_items],
              xy_grid.preview_renderer(lambda slot, _size: make_preview(0, 0, slot), globals(), seed_key="PREVIEW_SEED"),
              PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647)))
+    metrics.close()
 
 
 if __name__ == "__main__":
-    train_qwen_image21()
+    try:
+        train_qwen_image21()
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)

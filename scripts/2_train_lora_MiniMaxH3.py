@@ -7752,100 +7752,111 @@ def train_minimaxh3():
     def total_elapsed_seconds():
         return resumed_elapsed + (time.time() - session_start_wall)
 
+    stop_state = {"requested": False, "saving": False, "sig": None, "last_saved": None}
+
     def save_checkpoint_now(current_s):
         if current_s <= 0:
             return
 
-        log_print()
-        log_print(t("Saving checkpoint at step {0}...", current_s), flush=True, essential=True)
-
-        os.makedirs(RESUME_DIR, exist_ok=True)
-
-        # --------------------------------------------------------------
-        # Orden e INVARIANTE del checkpoint.
-        #
-        # STEP_FILE es lo que decide desde dónde se reanuda, así que se escribe
-        # EL ÚLTIMO y sólo si los pesos y el optimizador se guardaron bien. Antes,
-        # los fallos se tragaban con `except: pass` y STEP_FILE avanzaba igual:
-        # al reanudar cargabas pesos VIEJOS declarando el paso nuevo, con momentos
-        # de Adam que ya no correspondían a esos pesos.
-        # --------------------------------------------------------------
-        weights_ok = False
+        stop_state["saving"] = True
         try:
-            model.save_pretrained(RESUME_DIR)
-            with open(os.path.join(RESUME_DIR, "lora_options.json"), "w", encoding="utf-8") as f:
-                json.dump({"use_loraplus": USE_LORAPLUS, "loraplus_ratio": LORAPLUS_RATIO}, f)
-            weights_ok = True
-        except Exception as e:
-            log_print("[CKPT][ERROR] " + t("Could not save the LoRA weights: {0}", e),
-                      flush=True, essential=True)
+            log_print()
+            log_print(t("Saving checkpoint at step {0}...", current_s), flush=True, essential=True)
 
-        opt_ok = False
-        try:
-            # temporal + replace atómico: un kill a mitad no deja un OPT_FILE corrupto
-            _opt_tmp = OPT_FILE + ".tmp"
-            torch.save(optimizer.state_dict(), _opt_tmp)
-            os.replace(_opt_tmp, OPT_FILE)
-            opt_ok = True
-        except Exception as e:
-            log_print("[CKPT][ERROR] " + t("Could not save the optimizer: {0}", e), flush=True)
+            os.makedirs(RESUME_DIR, exist_ok=True)
+
+            # --------------------------------------------------------------
+            # Orden e INVARIANTE del checkpoint.
+            #
+            # STEP_FILE es lo que decide desde dónde se reanuda, así que se escribe
+            # EL ÚLTIMO y sólo si los pesos y el optimizador se guardaron bien. Antes,
+            # los fallos se tragaban con `except: pass` y STEP_FILE avanzaba igual:
+            # al reanudar cargabas pesos VIEJOS declarando el paso nuevo, con momentos
+            # de Adam que ya no correspondían a esos pesos.
+            # --------------------------------------------------------------
+            weights_ok = False
             try:
-                if os.path.exists(OPT_FILE + ".tmp"):
-                    os.remove(OPT_FILE + ".tmp")
+                model.save_pretrained(RESUME_DIR)
+                with open(os.path.join(RESUME_DIR, "lora_options.json"), "w", encoding="utf-8") as f:
+                    json.dump({"use_loraplus": USE_LORAPLUS, "loraplus_ratio": LORAPLUS_RATIO}, f)
+                weights_ok = True
+            except Exception as e:
+                log_print("[CKPT][ERROR] " + t("Could not save the LoRA weights: {0}", e),
+                          flush=True, essential=True)
+
+            opt_ok = False
+            try:
+                # temporal + replace atómico: un kill a mitad no deja un OPT_FILE corrupto
+                _opt_tmp = OPT_FILE + ".tmp"
+                torch.save(optimizer.state_dict(), _opt_tmp)
+                os.replace(_opt_tmp, OPT_FILE)
+                opt_ok = True
+            except Exception as e:
+                log_print("[CKPT][ERROR] " + t("Could not save the optimizer: {0}", e), flush=True)
+                try:
+                    if os.path.exists(OPT_FILE + ".tmp"):
+                        os.remove(OPT_FILE + ".tmp")
+                except Exception:
+                    pass
+
+            if weights_ok and opt_ok:
+                try:
+                    _step_tmp = STEP_FILE + ".tmp"
+                    with open(_step_tmp, "w", encoding="utf-8") as f:
+                        f.write(str(current_s))
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(_step_tmp, STEP_FILE)
+                except Exception as e:
+                    log_print("[CKPT][ERROR] " + t("Could not write STEP_FILE: {0}", e), flush=True)
+            else:
+                log_print(
+                    "[CKPT][ERROR] " + t("INCOMPLETE checkpoint (weights={0}, optimizer={1}). STEP_FILE is NOT updated: resuming will go back to the last intact checkpoint instead of continuing with an inconsistent state.", weights_ok, opt_ok), flush=True, essential=True)
+
+            try:
+                with open(LOSS_STATE_FILE, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "ema_loss": float(ema_loss) if ema_loss is not None else None,
+                            "running_loss": float(running_loss),
+                            "step": int(current_s),
+                            "elapsed_seconds": float(total_elapsed_seconds()),
+                        },
+                        f,
+                        indent=2,
+                    )
+            except Exception as e:
+                log_print("[!] " + t("Could not save the loss state: {0}", e), flush=True)
+
+            try:
+                ckpt = os.path.join(
+                    OUTPUT_DIR,
+                    "MiniMaxH3_LoRA_step_{}.safetensors".format(current_s),
+                )
+                save_lora(model, ckpt)
+                log_print(t("Checkpoint saved: {0}", ckpt), flush=True, essential=True)
             except Exception:
                 pass
 
-        if weights_ok and opt_ok:
-            try:
-                _step_tmp = STEP_FILE + ".tmp"
-                with open(_step_tmp, "w", encoding="utf-8") as f:
-                    f.write(str(current_s))
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(_step_tmp, STEP_FILE)
-            except Exception as e:
-                log_print("[CKPT][ERROR] " + t("Could not write STEP_FILE: {0}", e), flush=True)
-        else:
-            log_print(
-                "[CKPT][ERROR] " + t("INCOMPLETE checkpoint (weights={0}, optimizer={1}). STEP_FILE is NOT updated: resuming will go back to the last intact checkpoint instead of continuing with an inconsistent state.", weights_ok, opt_ok), flush=True, essential=True)
+            if TRAIN_RUNTIME is not None:
+                TRAIN_RUNTIME["last_step"] = int(current_s)
+                TRAIN_RUNTIME["ema_loss"] = float(ema_loss) if ema_loss is not None else None
+                TRAIN_RUNTIME["running_loss"] = float(running_loss)
+                TRAIN_RUNTIME["elapsed_seconds"] = float(total_elapsed_seconds())
 
-        try:
-            with open(LOSS_STATE_FILE, "w", encoding="utf-8") as f:
-                json.dump(
-                    {
-                        "ema_loss": float(ema_loss) if ema_loss is not None else None,
-                        "running_loss": float(running_loss),
-                        "step": int(current_s),
-                        "elapsed_seconds": float(total_elapsed_seconds()),
-                    },
-                    f,
-                    indent=2,
-                )
-        except Exception as e:
-            log_print("[!] " + t("Could not save the loss state: {0}", e), flush=True)
-
-        try:
-            ckpt = os.path.join(
-                OUTPUT_DIR,
-                "MiniMaxH3_LoRA_step_{}.safetensors".format(current_s),
-            )
-            save_lora(model, ckpt)
-            log_print(t("Checkpoint saved: {0}", ckpt), flush=True, essential=True)
-        except Exception:
-            pass
-
-        if TRAIN_RUNTIME is not None:
-            TRAIN_RUNTIME["last_step"] = int(current_s)
-            TRAIN_RUNTIME["ema_loss"] = float(ema_loss) if ema_loss is not None else None
-            TRAIN_RUNTIME["running_loss"] = float(running_loss)
-            TRAIN_RUNTIME["elapsed_seconds"] = float(total_elapsed_seconds())
+            stop_state["last_saved"] = current_s
+        finally:
+            stop_state["saving"] = False
 
     def handle_signal(sig, frame):
         global STOP_REQUESTED
+        if stop_state["requested"]:
+            return
         STOP_REQUESTED = True
-        log_print()
-        log_print(t("Stop signal received ({sig}).", sig=sig) + " " + t("Turning it into a soft stop."), flush=True)
-        raise KeyboardInterrupt
+        stop_state["requested"] = True
+        stop_state["sig"] = sig
+        if not stop_state["saving"]:
+            raise KeyboardInterrupt
 
     try:
         signal.signal(signal.SIGTERM, handle_signal)
@@ -8010,11 +8021,17 @@ def train_minimaxh3():
                 # last_completed_step, not step-1: with grad_accum>1 the previous
                 # micro-step may have only accumulated, and calling it complete
                 # would drop the half-accumulated gradient.
-                save_checkpoint_now(last_completed_step)
+                if stop_state["last_saved"] != last_completed_step:
+                    save_checkpoint_now(last_completed_step)
                 log_print(t("Total training time: {0}", format_duration(total_elapsed_seconds())),
                           flush=True, essential=True)
                 STOP_REQUESTED = False
+                metrics.close()
                 close_train_log()
+                sys.stdout.flush()
+                sys.stderr.flush()
+                if __name__ == "__main__":
+                    os._exit(0)
                 return
 
             # ----------------------------------------------------------------
@@ -9029,6 +9046,8 @@ def train_minimaxh3():
 
             if SAVE_EVERY > 0 and step % SAVE_EVERY == 0:
                 save_checkpoint_now(step)
+            if STOP_REQUESTED:
+                raise KeyboardInterrupt
 
             # ----------------------------------------------------------------
             # PREVISUALIZACION DE PROGRESO.
@@ -9078,6 +9097,9 @@ def train_minimaxh3():
                         traceback.print_exc()
 
     except KeyboardInterrupt:
+        if stop_state["sig"] is not None:
+            log_print()
+            log_print(t("Stop signal received ({sig}).", sig=stop_state["sig"]) + " " + t("Turning it into a soft stop."), flush=True)
         # Se guarda el ultimo paso COMPLETADO, no el que estaba en vuelo cuando
         # llego la senal. Reanudar repite ese paso interrumpido desde cero, que
         # es exactamente lo que haria una ejecucion sin parada.
@@ -9090,12 +9112,27 @@ def train_minimaxh3():
                       step if 'step' in locals() else "?", last_completed_step,
                       step if 'step' in locals() else "?", last_completed_step),
                   flush=True)
-        save_checkpoint_now(last_completed_step)
+        if stop_state["last_saved"] != last_completed_step:
+            save_checkpoint_now(last_completed_step)
         log_print(t("Total training time: {0}", format_duration(total_elapsed_seconds())), flush=True)
+        metrics.close()
         close_train_log()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
         return
-    except SystemExit:
+    except SystemExit as exc:
+        if exc.code not in (None, 0):
+            metrics.close()
+            close_train_log()
+            raise
+        metrics.close()
         close_train_log()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
         return
 
     log_print()
@@ -9108,18 +9145,34 @@ def train_minimaxh3():
     save_checkpoint_now(TOTAL_STEPS)
 
     final_path = os.path.join(OUTPUT_DIR, "MiniMaxH3_FINAL_LoRA.safetensors")
-    save_lora(model, final_path)
+    stop_state["saving"] = True
+    try:
+        save_lora(model, final_path)
+    finally:
+        stop_state["saving"] = False
 
     log_print(t("Final LoRA saved to: {0}", final_path), flush=True, essential=True)
 
     runtime["completed"] = True
     runtime["last_step"] = TOTAL_STEPS
 
+    metrics.close()
     close_train_log()
+    if STOP_REQUESTED:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
+        return
 
 if __name__ == "__main__":
     try:
         train_minimaxh3()
+    except KeyboardInterrupt:
+        close_train_log()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     except Exception:
         log_print()
         log_print("=" * 80)

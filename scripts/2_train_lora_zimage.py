@@ -853,30 +853,39 @@ def train_zimage():
     grid = xy_grid.XYGrid(OUTPUT_DIR, CONFIG_PATH, cfg)
     grid.begin(start_step)
 
+    stop_state = {"requested": False, "saving": False, "sig": None, "last_saved": None}
+
     def save_checkpoint_now(current_s):
         if current_s <= 0:
             return
-        print("\n" + t("Saving checkpoint state at step {n}...", n=current_s))
-        os.makedirs(RESUME_DIR, exist_ok=True)
-        model.save_pretrained(RESUME_DIR)
-        # Solo puede quedar uno: los pesos del otro método serían de un entrenamiento anterior.
-        stale = os.path.join(RESUME_DIR, "adapter_model.safetensors" if USE_LOKR else lora_options.LOKR_WEIGHTS)
-        if os.path.exists(stale):
-            os.remove(stale)
-        with open(os.path.join(RESUME_DIR, "lora_options.json"), "w", encoding="utf-8") as f:
-            json.dump({"use_loraplus": USE_LORAPLUS, "loraplus_ratio": LORAPLUS_RATIO}, f)
-        torch.save(optimizer.state_dict(), OPT_FILE)
-        with open(STEP_FILE, "w", encoding="utf-8") as f:
-            f.write(str(current_s))
-        ckpt = os.path.join(OUTPUT_DIR, f"ZImage_LoRA_step_{current_s}.safetensors")
-        _export_lora(model, ckpt, current_s)
-        print("✓ " + t("Checkpoint saved at step {n}: {path}", n=current_s, path=ckpt))
+        stop_state["saving"] = True
+        try:
+            print("\n" + t("Saving checkpoint state at step {n}...", n=current_s), flush=True)
+            os.makedirs(RESUME_DIR, exist_ok=True)
+            model.save_pretrained(RESUME_DIR)
+            # Solo puede quedar uno: los pesos del otro método serían de un entrenamiento anterior.
+            stale = os.path.join(RESUME_DIR, "adapter_model.safetensors" if USE_LOKR else lora_options.LOKR_WEIGHTS)
+            if os.path.exists(stale):
+                os.remove(stale)
+            with open(os.path.join(RESUME_DIR, "lora_options.json"), "w", encoding="utf-8") as f:
+                json.dump({"use_loraplus": USE_LORAPLUS, "loraplus_ratio": LORAPLUS_RATIO}, f)
+            torch.save(optimizer.state_dict(), OPT_FILE)
+            with open(STEP_FILE, "w", encoding="utf-8") as f:
+                f.write(str(current_s))
+            ckpt = os.path.join(OUTPUT_DIR, f"ZImage_LoRA_step_{current_s}.safetensors")
+            _export_lora(model, ckpt, current_s)
+            print("✓ " + t("Checkpoint saved at step {n}: {path}", n=current_s, path=ckpt), flush=True)
+            stop_state["last_saved"] = current_s
+        finally:
+            stop_state["saving"] = False
 
     def handle_signal(sig, frame):
-        nonlocal last_step_executed
-        print("\n[!] " + t("Stop signal received ({sig}).", sig=sig))
-        save_checkpoint_now(last_step_executed)
-        sys.exit(0)
+        if stop_state["requested"]:
+            return
+        stop_state["requested"] = True
+        stop_state["sig"] = sig
+        if not stop_state["saving"]:
+            raise KeyboardInterrupt
 
     try:
         signal.signal(signal.SIGTERM, handle_signal)
@@ -935,7 +944,6 @@ def train_zimage():
         # while y no range(): TOTAL_STEPS puede cambiar en caliente, en ambos sentidos.
         while step < TOTAL_STEPS:
             step += 1
-            last_step_executed = step
 
             changes = reload_live_settings()
             if changes:
@@ -1002,10 +1010,13 @@ def train_zimage():
             print(f"\r{progress_line}", end="", flush=True)
             metrics.log(step, step_loss, lora_options.shown_lr(optimizer, lr_at(step)), grad_norm, t_step, TOTAL_STEPS)
             grid.maybe_snapshot(model, step, TOTAL_STEPS)
+            last_step_executed = step
 
             if SAVE_EVERY > 0 and step % SAVE_EVERY == 0:
                 print()
                 save_checkpoint_now(step)
+            if stop_state["requested"]:
+                raise KeyboardInterrupt
 
             if PREVIEW_EVERY > 0 and step % PREVIEW_EVERY == 0:
                 # El servidor codifica en CPU los prompts nuevos: aquí solo se releen los embeddings que cambiaron.
@@ -1026,15 +1037,35 @@ def train_zimage():
                     print(f"\n  [Preview] {t('Mode')}: {mode} | {t('Sample')}: {label}")
                     run_preview(model, scheduler, emb, neg, preview_size(cache_data[ref_name]["lat"]), step, index, prompt)
 
-    except (KeyboardInterrupt, SystemExit):
-        save_checkpoint_now(last_step_executed)
+    except (KeyboardInterrupt, SystemExit) as exc:
+        if isinstance(exc, SystemExit) and exc.code not in (None, 0):
+            raise
+        print("\n[!] " + t("Stop signal received ({sig}).", sig=stop_state["sig"] if stop_state["sig"] is not None else "SIGINT"), flush=True)
+        if stop_state["last_saved"] != last_step_executed:
+            save_checkpoint_now(last_step_executed)
+        metrics.close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
         return
 
     print("\n\n" + t("Training completed!"))
     final = os.path.join(OUTPUT_DIR, "ZImage_FINAL_LoRA.safetensors")
     final_step = min(last_step_executed, TOTAL_STEPS)
-    _export_lora(model, final, final_step)
-    print("✓ " + t("Final LoRA saved to: {path}", path=final))
+    stop_state["saving"] = True
+    try:
+        _export_lora(model, final, final_step)
+    finally:
+        stop_state["saving"] = False
+    print("✓ " + t("Final LoRA saved to: {path}", path=final), flush=True)
+    if stop_state["requested"]:
+        metrics.close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
+        return
 
     # Rejilla XY: los Custom Prompts listos o, sin ellos, el caption de la primera imagen del dataset.
     ready = [slot for slot, _ in preview_prompts.prompts(PREVIEW_PROMPTS) if slot in custom.items]
@@ -1048,7 +1079,13 @@ def train_zimage():
     grid_seed = PREVIEW_SEED if PREVIEW_SEED > 0 else (SEED if SEED > 0 else random.randint(1, 2147483647))
     grid.run(model, final_step, grid_prompts,
              lambda emb, size, seed: render_image(model, scheduler, emb, neg, size, seed), grid_seed)
+    metrics.close()
 
 
 if __name__ == "__main__":
-    train_zimage()
+    try:
+        train_zimage()
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)

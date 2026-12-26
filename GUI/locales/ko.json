@@ -1760,5 +1760,11 @@
   "With Resolution set to Original size, Max Side is automatic: images keep their size unless they would not fit in training on this GPU's VRAM, and those are scaled down. Pre-Cache shows the limit.": "Resolution이 Original size이면 Max Side는 자동입니다. 이 GPU의 VRAM에서 학습에 들어가지 않는 이미지만 축소되고 나머지는 크기를 유지합니다. 한도는 Pre-Cache에 표시됩니다.",
   "Auto: up to {mp} MP per image ({gb} GB VRAM)": "Auto: 이미지당 최대 {mp} MP (VRAM {gb} GB)",
   "before images up to {mp} MP": "before 이미지 최대 {mp} MP",
-  "{n} images are larger than that and are scaled down to fit training in VRAM:": "{n}개의 이미지가 그보다 커서 학습이 VRAM에 들어가도록 축소됩니다:"
+  "{n} images are larger than that and are scaled down to fit training in VRAM:": "{n}개의 이미지가 그보다 커서 학습이 VRAM에 들어가도록 축소됩니다:",
+  "Force Stop": "강제 중지",
+  "Force stopping process...": "프로세스를 강제 중지하는 중...",
+  "Process is already stopped.": "프로세스가 이미 중지되었습니다.",
+  "Waiting for clean exit... Click Force Stop to terminate immediately.": "정상 종료를 기다리는 중... 즉시 종료하려면 강제 중지를 클릭하세요.",
+  "Force stop sent.": "강제 중지 신호를 보냈습니다.",
+  "Failed to reach server while stopping.": "중지하는 동안 서버에 연결하지 못했습니다."
 }

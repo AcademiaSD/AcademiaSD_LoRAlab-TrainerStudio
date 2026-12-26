@@ -967,9 +967,7 @@ def main():
         global STOP_REQUESTED
         first = not STOP_REQUESTED
         STOP_REQUESTED = True
-        if first:
-            log("[STOP] Stop signal received, stopping now. / Senal de parada recibida, deteniendo ya.")
-        if not CRITICAL:
+        if first and not CRITICAL:
             raise KeyboardInterrupt
     for sig in (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGBREAK", None)):
         if sig is not None:
@@ -1085,6 +1083,9 @@ def main():
     except KeyboardInterrupt:
         pass
 
+    if STOP_REQUESTED:
+        log("[STOP] Stop signal received, stopping now. / Senal de parada recibida, deteniendo ya.")
+
     total = elapsed_before + time.time() - run_start
     finished = step >= TOTAL_STEPS and not STOP_REQUESTED
     # A second Stop while this is written must not leave a half-written LoRA behind.
@@ -1112,7 +1113,18 @@ def main():
                                           CFG, seed_key="preview_seed"),
                  resolve_preview_seed())
     log("Total training time / Tiempo total de entrenamiento: " + fmt_time(total))
+    metrics.close()
+    if STOP_REQUESTED:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)

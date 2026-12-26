@@ -1123,34 +1123,45 @@ def train_stage(stage, base):
 
     last_done = start_step
 
+    stop_state = {"requested": False, "saving": False, "sig": None, "last_saved": None}
+
     def save_checkpoint_now(current):
         if current <= 0:
             return
-        print("\n" + t("Saving checkpoint state at step {n}...", n=current))
-        os.makedirs(resume_dir, exist_ok=True)
-        if USE_LOKR:
-            model.save_pretrained(resume_dir)
-            stale = os.path.join(resume_dir, "adapter_model.safetensors")
-        else:
-            model.save_pretrained(resume_dir)
-            stale = os.path.join(resume_dir, lora_options.LOKR_WEIGHTS)
-        if os.path.exists(stale):
-            os.remove(stale)
-        with open(os.path.join(resume_dir, "lora_options.json"), "w", encoding="utf-8") as f:
-            json.dump({"use_loraplus": bool(USE_LORAPLUS),
-                       "loraplus_ratio": LORAPLUS_RATIO}, f)
-        torch.save(optimizer.state_dict(), opt_file)
-        with open(step_file, "w", encoding="utf-8") as f:
-            f.write(str(current))
-        ckpt = os.path.join(OUTPUT_DIR, step_name.format(current))
-        _export_lora(model, ckpt, current, stage)
-        print("✓ " + t("Checkpoint saved at step {n}: {path}", n=current, path=ckpt))
+        stop_state["saving"] = True
+        try:
+            print("\n" + t("Saving checkpoint state at step {n}...", n=current), flush=True)
+            os.makedirs(resume_dir, exist_ok=True)
+            if USE_LOKR:
+                model.save_pretrained(resume_dir)
+                stale = os.path.join(resume_dir, "adapter_model.safetensors")
+            else:
+                model.save_pretrained(resume_dir)
+                stale = os.path.join(resume_dir, lora_options.LOKR_WEIGHTS)
+            if os.path.exists(stale):
+                os.remove(stale)
+            with open(os.path.join(resume_dir, "lora_options.json"), "w", encoding="utf-8") as f:
+                json.dump({"use_loraplus": bool(USE_LORAPLUS),
+                           "loraplus_ratio": LORAPLUS_RATIO}, f)
+            torch.save(optimizer.state_dict(), opt_file)
+            with open(step_file, "w", encoding="utf-8") as f:
+                f.write(str(current))
+            ckpt = os.path.join(OUTPUT_DIR, step_name.format(current))
+            _export_lora(model, ckpt, current, stage)
+            print("✓ " + t("Checkpoint saved at step {n}: {path}", n=current, path=ckpt), flush=True)
+            stop_state["last_saved"] = current
+        finally:
+            stop_state["saving"] = False
 
     def handle_signal(sig, _frame):
         # Deja el guardado al except para hacerlo una sola vez y detener también
         # el bucle exterior cuando stage=both.
-        print("\n[!] " + t("Stop signal received ({sig}).", sig=sig))
-        raise SystemExit(0)
+        if stop_state["requested"]:
+            return
+        stop_state["requested"] = True
+        stop_state["sig"] = sig
+        if not stop_state["saving"]:
+            raise KeyboardInterrupt
 
     for sig in ("SIGTERM", "SIGINT", "SIGBREAK"):
         try:
@@ -1191,7 +1202,6 @@ def train_stage(stage, base):
     try:
         while step < TOTAL_STEPS:
             step += 1
-            last_done = step
             changes = reload_live_settings()
             if changes:
                 print("\n[LIVE] " + t("Settings reloaded without stopping:"))
@@ -1243,10 +1253,13 @@ def train_stage(stage, base):
                   f"lr {lora_options.shown_lr(optimizer, lr_at(step)):.2e} | {avg_step_time:.2f}s/it | ETA {eta}",
                   end="", flush=True)
             metrics.log(step, step_loss, lora_options.shown_lr(optimizer, lr_at(step)), grad_norm, elapsed, TOTAL_STEPS)
+            last_done = step
 
             if SAVE_EVERY > 0 and step % SAVE_EVERY == 0:
                 print()
                 save_checkpoint_now(step)
+            if stop_state["requested"]:
+                raise KeyboardInterrupt
 
             if PREVIEW_EVERY > 0 and step % PREVIEW_EVERY == 0:
                 print()
@@ -1262,17 +1275,40 @@ def train_stage(stage, base):
                 else:
                     run_preview(model, step, stage, sample_name=preview_sample_for_step(step, name))
 
-    except (KeyboardInterrupt, SystemExit):
-        print()
+    except (KeyboardInterrupt, SystemExit) as exc:
+        if isinstance(exc, SystemExit) and exc.code not in (None, 0):
+            release_signals()
+            raise
+        if stop_state["sig"] is not None:
+            print("\n[!] " + t("Stop signal received ({sig}).", sig=stop_state["sig"]), flush=True)
+        else:
+            print(flush=True)
+        if stop_state["last_saved"] != last_done:
+            save_checkpoint_now(last_done)
         release_signals()
-        save_checkpoint_now(last_done)
+        metrics.close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
         raise SystemExit(0)
 
     print("\n\n" + t("Stage {s} completed!", s=stage.upper()))
-    release_signals()
     final = os.path.join(OUTPUT_DIR, final_name)
-    _export_lora(model, final, min(last_done, TOTAL_STEPS), stage)
-    print("✓ " + t("Final LoRA saved to: {path}", path=final))
+    stop_state["saving"] = True
+    try:
+        _export_lora(model, final, min(last_done, TOTAL_STEPS), stage)
+    finally:
+        stop_state["saving"] = False
+    release_signals()
+    print("✓ " + t("Final LoRA saved to: {path}", path=final), flush=True)
+    metrics.close()
+    if stop_state["requested"]:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
+        raise SystemExit(0)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1334,4 +1370,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
