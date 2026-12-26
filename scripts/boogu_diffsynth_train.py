@@ -485,11 +485,13 @@ def launch_boogu_training_task(accelerator, dataset, model, model_logger, args):
         print("✓ " + t("Checkpoint saved at step {n}: {path}", n=step, path=os.path.join(args.output_path, name)), flush=True)
 
     # Stop desde la GUI: CTRL_BREAK (Windows) o SIGINT. Se termina el paso en curso, se guarda y se sale.
-    stop = {"requested": False}
+    stop = {"requested": False, "sig": None}
 
     def request_stop(sig, _frame):
+        if stop["requested"]:
+            return
         stop["requested"] = True
-        print("\n[!] " + t("Stop signal received ({sig}).", sig=sig), flush=True)
+        stop["sig"] = sig
 
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         if hasattr(signal, name):
@@ -511,6 +513,8 @@ def launch_boogu_training_task(accelerator, dataset, model, model_logger, args):
     reload_live_settings(args, live)
     while global_step < args.total_steps and not stop["requested"]:
         for samples in dataloader:
+            if stop["requested"]:
+                break
             changes = reload_live_settings(args, live)
             if changes:
                 print("\n[LIVE] " + t("Settings reloaded without stopping:"), flush=True)
@@ -561,23 +565,31 @@ def launch_boogu_training_task(accelerator, dataset, model, model_logger, args):
                 grid.maybe_snapshot(unwrapped, global_step, args.total_steps)
             if args.save_steps and global_step % args.save_steps == 0:
                 save_checkpoint(global_step)
-            if args.preview_every > 0 and global_step % args.preview_every == 0:
+            if args.preview_every > 0 and global_step % args.preview_every == 0 and not stop["requested"]:
                 accelerator.wait_for_everyone()
                 if accelerator.is_main_process:
                     print(flush=True)
                     rounds = custom_previews(args) or [(None, "")]
                     for preview_index, (slot, prompt) in enumerate(rounds):
+                        if stop["requested"]:
+                            break
                         preview_progress.label(preview_index, len(rounds))
                         # Con block swap, los bloques residentes se aparcan mientras dura la preview.
                         with block_swap.preview_room():
-                            run_boogu_preview(unwrapped, dataset, args, global_step, slot, preview_index, prompt)
+                            run_boogu_preview(unwrapped, dataset, args, global_step, slot, preview_index, prompt, stop=stop)
                 accelerator.wait_for_everyone()
                 t0 = time.time()
             if global_step >= args.total_steps or stop["requested"]:
                 break
     if stop["requested"]:
+        print("\n[!] " + t("Stop signal received ({sig}).", sig=stop["sig"] if stop["sig"] is not None else "SIGINT"), flush=True)
         if not (args.save_steps and global_step % args.save_steps == 0):
             save_checkpoint(global_step)
+        metrics.close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
         return
     if not (args.save_steps and global_step % args.save_steps == 0):
         save_checkpoint(global_step)
@@ -593,10 +605,17 @@ def launch_boogu_training_task(accelerator, dataset, model, model_logger, args):
 
         def grid_preview(slot, _size):
             with block_swap.preview_room():
-                run_boogu_preview(unwrapped, dataset, args, 0, slot)
+                run_boogu_preview(unwrapped, dataset, args, 0, slot, stop=stop)
         grid.run(unwrapped, global_step, [(prompt, slot, None) for slot, prompt in items],
                  xy_grid.preview_renderer(grid_preview, vars(args), seed_key="preview_seed"),
                  args.preview_seed if args.preview_seed > 0 else (args.seed if args.seed > 0 else random.randint(1, 2147483647)))
+    metrics.close()
+    if stop["requested"]:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
+        return
 
 
 def custom_previews(args):
@@ -624,7 +643,7 @@ def custom_previews(args):
     return ready
 
 
-def run_boogu_preview(model, dataset, args, step, slot=None, preview_index=0, prompt=""):
+def run_boogu_preview(model, dataset, args, step, slot=None, preview_index=0, prompt="", stop=None):
     # slot = el Custom Prompt de esta preview (None = Caption Mode); preview_index = su nº en la ronda.
     from diffsynth.core import ModelConfig
     from diffsynth.pipelines.boogu_image import BooguImagePipeline, BooguImageUnit_FreqsCis
@@ -697,6 +716,9 @@ def run_boogu_preview(model, dataset, args, step, slot=None, preview_index=0, pr
                 "instruction_attention_mask": sample["negative_mask"].to(device),
             }
             for progress_id, timestep in enumerate(preview_progress.track(preview_pipe.scheduler.timesteps)):
+                if stop and stop["requested"]:
+                    del preview_pipe
+                    return
                 timestep = timestep.unsqueeze(0).to(device=device, dtype=pipe.torch_dtype)
                 prediction = preview_pipe.cfg_guided_model_fn(
                     preview_pipe.model_fn,
@@ -906,4 +928,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)

@@ -2846,51 +2846,58 @@ def train_ltx23():
     # ------------------------------------------------------------
     # Checkpoint saver
     # ------------------------------------------------------------
+    stop_state = {"requested": False, "saving": False, "sig": None, "last_saved": None}
+
     def save_checkpoint_now(current_s):
         if current_s <= 0:
             return
 
-        print()
-        print(t("Saving checkpoint state at step {n}...", n=current_s))
-
-        os.makedirs(RESUME_DIR, exist_ok=True)
-
+        stop_state["saving"] = True
         try:
-            model.save_pretrained(RESUME_DIR)
-            with open(os.path.join(RESUME_DIR, "lora_options.json"), "w", encoding="utf-8") as f:
-                json.dump({"use_loraplus": USE_LORAPLUS, "loraplus_ratio": LORAPLUS_RATIO}, f)
-        except Exception:
-            pass
+            print()
+            print(t("Saving checkpoint state at step {n}...", n=current_s), flush=True)
 
-        try:
-            torch.save(optimizer.state_dict(), OPT_FILE)
-        except Exception:
-            pass
+            os.makedirs(RESUME_DIR, exist_ok=True)
 
-        try:
-            with open(STEP_FILE, "w", encoding="utf-8") as f:
-                f.write(str(current_s))
-        except Exception:
-            pass
+            try:
+                model.save_pretrained(RESUME_DIR)
+                with open(os.path.join(RESUME_DIR, "lora_options.json"), "w", encoding="utf-8") as f:
+                    json.dump({"use_loraplus": USE_LORAPLUS, "loraplus_ratio": LORAPLUS_RATIO}, f)
+            except Exception:
+                pass
 
-        try:
-            ckpt = os.path.join(OUTPUT_DIR, "LTX23_LoRA_step_{}.safetensors".format(current_s))
-            save_lora(model, ckpt, current_s)
-            print(t("Checkpoint saved at step {n}: {path}", n=current_s, path=ckpt))
-        except Exception:
-            pass
+            try:
+                torch.save(optimizer.state_dict(), OPT_FILE)
+            except Exception:
+                pass
+
+            try:
+                with open(STEP_FILE, "w", encoding="utf-8") as f:
+                    f.write(str(current_s))
+            except Exception:
+                pass
+
+            try:
+                ckpt = os.path.join(OUTPUT_DIR, "LTX23_LoRA_step_{}.safetensors".format(current_s))
+                save_lora(model, ckpt, current_s)
+                print(t("Checkpoint saved at step {n}: {path}", n=current_s, path=ckpt), flush=True)
+            except Exception:
+                pass
+
+            stop_state["last_saved"] = current_s
+        finally:
+            stop_state["saving"] = False
 
     # ------------------------------------------------------------
     # Signal handlers
     # ------------------------------------------------------------
     def handle_signal(sig, frame):
-        nonlocal last_step_executed
-
-        print()
-        print(t("Stop signal received ({sig}).", sig=sig))
-
-        save_checkpoint_now(last_step_executed)
-        sys.exit(0)
+        if stop_state["requested"]:
+            return
+        stop_state["requested"] = True
+        stop_state["sig"] = sig
+        if not stop_state["saving"]:
+            raise KeyboardInterrupt
 
     try:
         signal.signal(signal.SIGTERM, handle_signal)
@@ -2948,7 +2955,6 @@ def train_ltx23():
                 if step > TOTAL_STEPS:
                     break
 
-            last_step_executed = step
             t0 = time.time()
 
             loss_video = None
@@ -3154,9 +3160,12 @@ def train_ltx23():
 
             print("\r{}".format(progress_line), end="", flush=True)
             metrics.log(step, step_loss, current_lr, grad_norm, elapsed, TOTAL_STEPS)
+            last_step_executed = step
 
             if SAVE_EVERY > 0 and step % SAVE_EVERY == 0:
                 save_checkpoint_now(step)
+            if stop_state["requested"]:
+                raise KeyboardInterrupt
 
             free_vram(
                 video_clean,
@@ -3211,11 +3220,18 @@ def train_ltx23():
                         custom_key=key,
                     )
 
-    except KeyboardInterrupt:
-        save_checkpoint_now(last_step_executed)
-        return
-
-    except SystemExit:
+    except (KeyboardInterrupt, SystemExit) as exc:
+        if isinstance(exc, SystemExit) and exc.code not in (None, 0):
+            raise
+        print()
+        print(t("Stop signal received ({sig}).", sig=stop_state["sig"] if stop_state["sig"] is not None else "SIGINT"), flush=True)
+        if stop_state["last_saved"] != last_step_executed:
+            save_checkpoint_now(last_step_executed)
+        metrics.close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
         return
 
     print()
@@ -3227,10 +3243,16 @@ def train_ltx23():
     save_checkpoint_now(last_step_executed)
 
     final_path = os.path.join(OUTPUT_DIR, "LTX23_FINAL_LoRA.safetensors")
-    save_lora(model, final_path, last_step_executed)
+    stop_state["saving"] = True
+    try:
+        save_lora(model, final_path, last_step_executed)
+    finally:
+        stop_state["saving"] = False
 
-    print(t("Final LoRA saved to: {path}", path=final_path))
+    print(t("Final LoRA saved to: {path}", path=final_path), flush=True)
     #print("Formato exportado: prefijo='{}', scaling horneado -> usa strength=1.0 en ComfyUI.".format(LORA_KEY_PREFIX))
+
+    metrics.close()
 
     for hook in hooks:
         try:
@@ -3238,10 +3260,21 @@ def train_ltx23():
         except Exception:
             pass
 
+    if stop_state["requested"]:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if __name__ == "__main__":
+            os._exit(0)
+        return
+
 
 if __name__ == "__main__":
     try:
         train_ltx23()
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
     except Exception:
         print()
         print("=" * 80)

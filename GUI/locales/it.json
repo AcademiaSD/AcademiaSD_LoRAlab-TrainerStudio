@@ -1760,5 +1760,11 @@
   "With Resolution set to Original size, Max Side is automatic: images keep their size unless they would not fit in training on this GPU's VRAM, and those are scaled down. Pre-Cache shows the limit.": "Con Resolution su Original size, Max Side è automatico: le immagini mantengono la loro dimensione a meno che non entrino nella VRAM di questa GPU durante l'addestramento; quelle vengono ridotte. Il Pre-Cache mostra il limite.",
   "Auto: up to {mp} MP per image ({gb} GB VRAM)": "Auto: fino a {mp} MP per immagine ({gb} GB di VRAM)",
   "before images up to {mp} MP": "immagini prima fino a {mp} MP",
-  "{n} images are larger than that and are scaled down to fit training in VRAM:": "{n} immagini superano questa dimensione e vengono ridotte perché l'addestramento stia nella VRAM:"
+  "{n} images are larger than that and are scaled down to fit training in VRAM:": "{n} immagini superano questa dimensione e vengono ridotte perché l'addestramento stia nella VRAM:",
+  "Force Stop": "Forza arresto",
+  "Force stopping process...": "Arresto forzato del processo...",
+  "Process is already stopped.": "Il processo è già fermo.",
+  "Waiting for clean exit... Click Force Stop to terminate immediately.": "In attesa di chiusura pulita... Fai clic su Forza arresto per terminare subito.",
+  "Force stop sent.": "Arresto forzato inviato.",
+  "Failed to reach server while stopping.": "Impossibile raggiungere il server durante l'arresto."
 }

@@ -62,14 +62,29 @@ class MetricsLog:
             self._file = None
 
     def log(self, step, loss, lr=None, gnorm=None, sec=None, total=None):
-        if self._file is None:
+        f = self._file
+        if f is None:
             return
         rec = {"s": int(step), "l": _num(loss), "lr": _num(lr), "g": _num(gnorm),
                "dt": _num(sec), "n": int(total) if total else None, "t": round(time.time(), 1)}
         try:
-            self._file.write(json.dumps({k: v for k, v in rec.items() if v is not None}) + "\n")
-        except OSError:
+            f.write(json.dumps({k: v for k, v in rec.items() if v is not None}) + "\n")
+        except (OSError, ValueError):
             self._file = None
+
+    def close(self):
+        f = self._file
+        self._file = None
+        if f is None:
+            return
+        try:
+            f.flush()
+        except (OSError, ValueError):
+            pass
+        try:
+            f.close()
+        except (OSError, ValueError):
+            pass
 
 
 # ---------------------------------------------------------------------- servidor

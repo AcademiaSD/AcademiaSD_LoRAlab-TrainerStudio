@@ -25,14 +25,20 @@ OUTPUT_DEFAULT = "./Outputs/boogu_lora_output"
 MODEL_ID = "Boogu/Boogu-Image-0.1-Edit"
 TARGET_MODULES = "to_q,to_k,to_v,to_out.0,img_to_q,img_to_k,img_to_v,img_out,instruct_to_q,instruct_to_k,instruct_to_v,instruct_out"
 ACTIVE_CHILD = None
+STOP_REQUESTED = False
 
 
 def forward_stop(signum, _frame):
     # Stop de la GUI: en Windows el CTRL_BREAK llega a todo el grupo, también al motor, que guarda y sale;
     # aquí solo hay que seguir esperando. En Linux el SIGINT llega solo a este proceso: se le reenvía.
+    global STOP_REQUESTED
+    STOP_REQUESTED = True
     child = ACTIVE_CHILD
     if os.name != "nt" and child is not None and child.poll() is None:
-        child.send_signal(signal.SIGINT)
+        try:
+            child.send_signal(signal.SIGINT)
+        except OSError:
+            pass
 
 
 def read_json(path):
@@ -56,6 +62,14 @@ def configure_console_encoding():
 
 
 def main():
+    global ACTIVE_CHILD, STOP_REQUESTED
+    STOP_REQUESTED = False
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        if hasattr(signal, name):
+            try:
+                signal.signal(getattr(signal, name), forward_stop)
+            except (OSError, ValueError):
+                pass
     configure_console_encoding()
     try:
         precache_cfg = read_json(PRECACHE_CONFIG)
@@ -205,19 +219,28 @@ def main():
         print(f"  {'Batch / Grad Accum':<22}: {batch_size}/{grad_accum}")
         print(f"  {t('Save Every'):<22}: {save_every}")
         print(f"  {t('Preview Every'):<22}: {train_cfg.get('preview_every', 0)}", flush=True)
-        global ACTIVE_CHILD
-        for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
-            if hasattr(signal, name):
-                signal.signal(getattr(signal, name), forward_stop)
+        if STOP_REQUESTED:
+            return 0
         process = subprocess.Popen(
             args, cwd=str(BASE_DIR), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         ACTIVE_CHILD = process
-        # En binario: el modo texto convierte el "\r" de la barra de pasos en "\n" y cada paso salía en una línea.
-        while chunk := process.stdout.read1(4096):
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-        return process.wait()
+        try:
+            if STOP_REQUESTED and process.poll() is None:
+                try:
+                    if os.name == "nt":
+                        process.send_signal(signal.CTRL_BREAK_EVENT)
+                    else:
+                        process.send_signal(signal.SIGINT)
+                except OSError:
+                    pass
+            # En binario: el modo texto convierte el "\r" de la barra de pasos en "\n" y cada paso salía en una línea.
+            while chunk := process.stdout.read1(4096):
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+            return process.wait()
+        finally:
+            ACTIVE_CHILD = None
     except Exception as exc:
         print(f"[ERROR] {exc}", flush=True)
         return 1

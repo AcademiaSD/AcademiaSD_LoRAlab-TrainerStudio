@@ -238,14 +238,27 @@ def main():
                 for n,p in model.named_parameters():
                     if n in grads and p.requires_grad: p.grad=grads[n].to(device=p.device,dtype=p.dtype)
         except Exception as e: print(f"Resume state ignored: {e}",flush=True); step=0
-    def save():
-        os.makedirs(RESUME,exist_ok=True); model.save_pretrained(RESUME)
-        stale=os.path.join(RESUME,"adapter_model.safetensors" if USE_LOKR else lora_options.LOKR_WEIGHTS)
-        if os.path.isfile(stale): os.remove(stale)
-        with open(os.path.join(RESUME,"lora_options.json"),"w",encoding="utf-8") as f: json.dump({"use_loraplus":USE_LORAPLUS,"loraplus_ratio":LORAPLUS_RATIO},f)
-        torch.save(optimizer.state_dict(),OPT); open(STEPFILE,"w",encoding="utf-8").write(str(step)); export(model,os.path.join(OUT,f"Ernie_LoRA_step_{step}.safetensors"),step); print(f"\nSaved ERNIE checkpoint at step {step}",flush=True)
-        torch.save({n:p.grad.detach().cpu() for n,p in model.named_parameters() if p.requires_grad and p.grad is not None},os.path.join(RESUME,"gradients.pt"))
-    def stop(sig,frame): save(); raise SystemExit(0)
+    stop_state={"requested":False,"saving":False,"sig":None,"last_saved":None}
+    def save(current_s=None):
+        s=last_step if current_s is None else current_s
+        if s<=0: return
+        stop_state["saving"]=True
+        try:
+            os.makedirs(RESUME,exist_ok=True); model.save_pretrained(RESUME)
+            stale=os.path.join(RESUME,"adapter_model.safetensors" if USE_LOKR else lora_options.LOKR_WEIGHTS)
+            if os.path.isfile(stale): os.remove(stale)
+            with open(os.path.join(RESUME,"lora_options.json"),"w",encoding="utf-8") as f: json.dump({"use_loraplus":USE_LORAPLUS,"loraplus_ratio":LORAPLUS_RATIO},f)
+            torch.save(optimizer.state_dict(),OPT)
+            with open(STEPFILE,"w",encoding="utf-8") as f: f.write(str(s))
+            export(model,os.path.join(OUT,f"Ernie_LoRA_step_{s}.safetensors"),s); print(f"\nSaved ERNIE checkpoint at step {s}",flush=True)
+            torch.save({n:p.grad.detach().cpu() for n,p in model.named_parameters() if p.requires_grad and p.grad is not None},os.path.join(RESUME,"gradients.pt"))
+            stop_state["last_saved"]=s
+        finally:
+            stop_state["saving"]=False
+    def stop(sig,frame):
+        if stop_state["requested"]: return
+        stop_state["requested"]=True; stop_state["sig"]=sig
+        if not stop_state["saving"]: raise KeyboardInterrupt
     for sig in (signal.SIGINT,signal.SIGTERM,getattr(signal,"SIGBREAK",signal.SIGTERM)):
         try: signal.signal(sig,stop)
         except Exception: pass
@@ -260,72 +273,93 @@ def main():
     # Rejilla XY final: instantáneas del LoRA en los pasos de sus filas (xy_grid.py).
     grid=xy_grid.XYGrid(OUT,CONFIG,cfg); grid.begin(start_step)
     sampler=dataset_sampler.BucketEpochSampler(buckets,BATCH,seed=SEED)
-    while step<STEPS:
-        # Read GUI-saved settings at each step. Structural options stay fixed until resume.
-        try:
-            mt=os.path.getmtime(CONFIG)
-            if live_mtime is None: live_mtime=mt
-            elif mt!=live_mtime:
-                fresh=json.load(open(CONFIG,encoding="utf-8")); live_mtime=mt; changed=[]
-                for key,var,cast in (("total_steps","STEPS",int),("save_every","SAVE_EVERY",int),("lr","LR",lambda v: lora_options.optimizer_lr(OPTIMIZER,float(v))),("max_grad_norm","MAX_GRAD_NORM",float),("preview_every","PREVIEW_EVERY",int),("preview_steps","PREVIEW_STEPS",int),("preview_cfg","PREVIEW_CFG",float),("preview_size","PREVIEW_SIZE",int),("preview_width","PREVIEW_WIDTH",int),("preview_height","PREVIEW_HEIGHT",int),("preview_caption_mode","PREVIEW_MODE",str),("preview_custom_prompt","CUSTOM",str),("preview_seed","PREVIEW_SEED",int)):
-                    old=globals()[var]; new=cast(fresh.get(key,old)); globals()[var]=new
-                    if old!=new: changed.append(f"{key}: {old} -> {new}")
-                preview_prompts.live_update(PREVIEW_PROMPTS,fresh,changed)
-                if changed: print("\n[LIVE] Settings reloaded: " + " | ".join(changed),flush=True)
-        except (OSError,ValueError,TypeError): pass
-        tic=time.time(); size,names=sampler.next_batch(step=step)
-        z=torch.cat([cache[n][0] for n in names]).to("cuda",non_blocking=True); embeds=[cache[n][1] for n in names]
-        text,lens=pad_text(embeds,"cuda"); b=z.shape[0]; sigma=sample_sigma(b); noise=torch.randn_like(z); se=sigma.view(b,1,1,1)
-        noisy=((1-se)*z+se*noise).to(COMPUTE_DTYPE); target=noise-z; timestep=(sigma*1000).to(COMPUTE_DTYPE)
-        pred=model(hidden_states=noisy,timestep=timestep,text_bth=text,text_lens=lens,return_dict=False)[0]
-        loss=subject_masks.loss(pred.float(),target.float(),subject.weight(names))/ACCUM; scaler.scale(loss).backward()
-        step_loss=loss.item()*ACCUM; running_loss+=step_loss
-        step+=1; last_step=step
-        # Output preservation: mismo latente con ruido y el prompt de clase; la salida con LoRA debe seguir siendo
-        # la del modelo sin LoRA (antes del paso del optimizador, para que su gradiente entre en él).
-        if pres.due(step):
-            c_text,c_lens=pad_text([dop[n] for n in names],"cuda")
-            pres.step(model,lambda: model(hidden_states=noisy,timestep=timestep,text_bth=c_text,text_lens=c_lens,return_dict=False)[0],names,scaler,ACCUM)
-        pres.report(step)
-        if step%ACCUM==0 or step==STEPS:
-            scaler.unscale_(optimizer); grad_norm=torch.nn.utils.clip_grad_norm_(trainable,MAX_GRAD_NORM).item()
-            for g in optimizer.param_groups: g["lr"]=lr_at(step)*g.get("lr_mult",1.0)
-            scaler.step(optimizer); scaler.update(); optimizer.zero_grad(set_to_none=True)
-        elapsed=time.time()-tic; t_step_avg=elapsed if not t_step_avg else .1*elapsed+.9*t_step_avg
-        pct=min(1.0,step/max(1,STEPS))
-        if PROGRESS_FILLED == "█":
-            # Mantiene los 20 segmentos de Klein pero muestra avance fraccional desde el paso 1.
-            fraction_chars=("", "▏", "▎", "▍", "▌", "▋", "▊", "▉")
-            eighths=min(160,max(1,math.ceil(pct*20*8))); full,part=divmod(eighths,8)
-            bar=PROGRESS_FILLED*full+fraction_chars[part]+PROGRESS_EMPTY*(20-full-(1 if part else 0))
-        else:
-            full=min(20,max(1,int(math.ceil(pct*20))))
-            bar=PROGRESS_FILLED*full+PROGRESS_EMPTY*(20-full)
-        eta=max(0,STEPS-step)*t_step_avg; eta_s=PREVIEW_TIMER.eta(eta,elapsed,step,STEPS,PREVIEW_EVERY)   # con las previews que faltan
-        print(f"\rStep {step:4d}/{STEPS} [{bar}] {pct*100:5.1f}% | Loss {running_loss/max(1,step-start_step):.4f} | gnorm {grad_norm:.3f} | lr {lora_options.shown_lr(optimizer,lr_at(step)):.2e} | {t_step_avg:.2f}s/it | ETA {eta_s}",end="",flush=True)
-        metrics.log(step,step_loss,lora_options.shown_lr(optimizer,lr_at(step)),grad_norm,elapsed,STEPS)
-        grid.maybe_snapshot(model,step,STEPS)
-        if SAVE_EVERY>0 and step%SAVE_EVERY==0: save()
-        if PREVIEW_EVERY>0 and step%PREVIEW_EVERY==0:
-            # Custom Prompts: una preview por prompt propio ya codificado (o una con uno al azar); sin
-            # ellos, la del Caption Mode. El servidor los recodifica en CPU y aquí se releen al cambiar.
-            custom.refresh(PREVIEW_PROMPTS)
-            rounds=[(custom.items[s],preview_prompts.custom_text(CACHE,s)) for s in custom.round(PREVIEW_PROMPTS)]
-            if not rounds:
-                if PREVIEW_MODE=="random": name=random.choice(ordered)
-                elif PREVIEW_MODE=="rotate4": name=ordered[(step//max(1,PREVIEW_EVERY))%min(4,len(ordered))]
-                else: name=ordered[0]
-                rounds=[(cache[name][1],preview_prompts.dataset_caption(cfg,name,TRIGGER))]
-            h,w=size
-            # Cada punto del latente es un parche de 16x16 px; lados pares.
-            if PREVIEW_WIDTH>0 and PREVIEW_HEIGHT>0:
-                h=max(2,round(PREVIEW_HEIGHT/16/2)*2); w=max(2,round(PREVIEW_WIDTH/16/2)*2)
-            elif PREVIEW_SIZE>0:
-                scale=PREVIEW_SIZE/16/math.sqrt(h*w); h=max(2,round(h*scale/2)*2); w=max(2,round(w*scale/2)*2)
-            for index,(e,text) in enumerate(rounds):
-                preview_progress.label(index,len(rounds))
-                preview(model,scheduler,e,(h,w),step,index,text)
-    save(); export(model,os.path.join(OUT,"Ernie_FINAL_LoRA.safetensors"),step); print("Training completed.",flush=True)
+    try:
+        while step<STEPS:
+            # Read GUI-saved settings at each step. Structural options stay fixed until resume.
+            try:
+                mt=os.path.getmtime(CONFIG)
+                if live_mtime is None: live_mtime=mt
+                elif mt!=live_mtime:
+                    fresh=json.load(open(CONFIG,encoding="utf-8")); live_mtime=mt; changed=[]
+                    for key,var,cast in (("total_steps","STEPS",int),("save_every","SAVE_EVERY",int),("lr","LR",lambda v: lora_options.optimizer_lr(OPTIMIZER,float(v))),("max_grad_norm","MAX_GRAD_NORM",float),("preview_every","PREVIEW_EVERY",int),("preview_steps","PREVIEW_STEPS",int),("preview_cfg","PREVIEW_CFG",float),("preview_size","PREVIEW_SIZE",int),("preview_width","PREVIEW_WIDTH",int),("preview_height","PREVIEW_HEIGHT",int),("preview_caption_mode","PREVIEW_MODE",str),("preview_custom_prompt","CUSTOM",str),("preview_seed","PREVIEW_SEED",int)):
+                        old=globals()[var]; new=cast(fresh.get(key,old)); globals()[var]=new
+                        if old!=new: changed.append(f"{key}: {old} -> {new}")
+                    preview_prompts.live_update(PREVIEW_PROMPTS,fresh,changed)
+                    if changed: print("\n[LIVE] Settings reloaded: " + " | ".join(changed),flush=True)
+            except (OSError,ValueError,TypeError): pass
+            if step>=STEPS: break
+            tic=time.time(); size,names=sampler.next_batch(step=step)
+            z=torch.cat([cache[n][0] for n in names]).to("cuda",non_blocking=True); embeds=[cache[n][1] for n in names]
+            text,lens=pad_text(embeds,"cuda"); b=z.shape[0]; sigma=sample_sigma(b); noise=torch.randn_like(z); se=sigma.view(b,1,1,1)
+            noisy=((1-se)*z+se*noise).to(COMPUTE_DTYPE); target=noise-z; timestep=(sigma*1000).to(COMPUTE_DTYPE)
+            pred=model(hidden_states=noisy,timestep=timestep,text_bth=text,text_lens=lens,return_dict=False)[0]
+            loss=subject_masks.loss(pred.float(),target.float(),subject.weight(names))/ACCUM; scaler.scale(loss).backward()
+            step_loss=loss.item()*ACCUM; running_loss+=step_loss
+            step+=1
+            # Output preservation: mismo latente con ruido y el prompt de clase; la salida con LoRA debe seguir siendo
+            # la del modelo sin LoRA (antes del paso del optimizador, para que su gradiente entre en él).
+            if pres.due(step):
+                c_text,c_lens=pad_text([dop[n] for n in names],"cuda")
+                pres.step(model,lambda: model(hidden_states=noisy,timestep=timestep,text_bth=c_text,text_lens=c_lens,return_dict=False)[0],names,scaler,ACCUM)
+            pres.report(step)
+            if step%ACCUM==0 or step==STEPS:
+                scaler.unscale_(optimizer); grad_norm=torch.nn.utils.clip_grad_norm_(trainable,MAX_GRAD_NORM).item()
+                for g in optimizer.param_groups: g["lr"]=lr_at(step)*g.get("lr_mult",1.0)
+                scaler.step(optimizer); scaler.update(); optimizer.zero_grad(set_to_none=True)
+            elapsed=time.time()-tic; t_step_avg=elapsed if not t_step_avg else .1*elapsed+.9*t_step_avg
+            pct=min(1.0,step/max(1,STEPS))
+            if PROGRESS_FILLED == "█":
+                # Mantiene los 20 segmentos de Klein pero muestra avance fraccional desde el paso 1.
+                fraction_chars=("", "▏", "▎", "▍", "▌", "▋", "▊", "▉")
+                eighths=min(160,max(1,math.ceil(pct*20*8))); full,part=divmod(eighths,8)
+                bar=PROGRESS_FILLED*full+fraction_chars[part]+PROGRESS_EMPTY*(20-full-(1 if part else 0))
+            else:
+                full=min(20,max(1,int(math.ceil(pct*20))))
+                bar=PROGRESS_FILLED*full+PROGRESS_EMPTY*(20-full)
+            eta=max(0,STEPS-step)*t_step_avg; eta_s=PREVIEW_TIMER.eta(eta,elapsed,step,STEPS,PREVIEW_EVERY)   # con las previews que faltan
+            print(f"\rStep {step:4d}/{STEPS} [{bar}] {pct*100:5.1f}% | Loss {running_loss/max(1,step-start_step):.4f} | gnorm {grad_norm:.3f} | lr {lora_options.shown_lr(optimizer,lr_at(step)):.2e} | {t_step_avg:.2f}s/it | ETA {eta_s}",end="",flush=True)
+            metrics.log(step,step_loss,lora_options.shown_lr(optimizer,lr_at(step)),grad_norm,elapsed,STEPS)
+            grid.maybe_snapshot(model,step,STEPS)
+            last_step=step
+            if SAVE_EVERY>0 and step%SAVE_EVERY==0: save(step)
+            if stop_state["requested"]: raise KeyboardInterrupt
+            if PREVIEW_EVERY>0 and step%PREVIEW_EVERY==0:
+                # Custom Prompts: una preview por prompt propio ya codificado (o una con uno al azar); sin
+                # ellos, la del Caption Mode. El servidor los recodifica en CPU y aquí se releen al cambiar.
+                custom.refresh(PREVIEW_PROMPTS)
+                rounds=[(custom.items[s],preview_prompts.custom_text(CACHE,s)) for s in custom.round(PREVIEW_PROMPTS)]
+                if not rounds:
+                    if PREVIEW_MODE=="random": name=random.choice(ordered)
+                    elif PREVIEW_MODE=="rotate4": name=ordered[(step//max(1,PREVIEW_EVERY))%min(4,len(ordered))]
+                    else: name=ordered[0]
+                    rounds=[(cache[name][1],preview_prompts.dataset_caption(cfg,name,TRIGGER))]
+                h,w=size
+                # Cada punto del latente es un parche de 16x16 px; lados pares.
+                if PREVIEW_WIDTH>0 and PREVIEW_HEIGHT>0:
+                    h=max(2,round(PREVIEW_HEIGHT/16/2)*2); w=max(2,round(PREVIEW_WIDTH/16/2)*2)
+                elif PREVIEW_SIZE>0:
+                    scale=PREVIEW_SIZE/16/math.sqrt(h*w); h=max(2,round(h*scale/2)*2); w=max(2,round(w*scale/2)*2)
+                for index,(e,text) in enumerate(rounds):
+                    preview_progress.label(index,len(rounds))
+                    preview(model,scheduler,e,(h,w),step,index,text)
+    except (KeyboardInterrupt,SystemExit) as exc:
+        if isinstance(exc,SystemExit) and exc.code not in (None,0): raise
+        print(f"\n[!] Stop signal received ({stop_state['sig'] if stop_state['sig'] is not None else 'SIGINT'}).",flush=True)
+        if stop_state["last_saved"]!=last_step: save(last_step)
+        metrics.close()
+        sys.stdout.flush(); sys.stderr.flush()
+        if __name__=="__main__": os._exit(0)
+        return
+    save(last_step)
+    stop_state["saving"]=True
+    try: export(model,os.path.join(OUT,"Ernie_FINAL_LoRA.safetensors"),last_step)
+    finally: stop_state["saving"]=False
+    print("Training completed.",flush=True)
+    if stop_state["requested"]:
+        metrics.close()
+        sys.stdout.flush(); sys.stderr.flush()
+        if __name__=="__main__": os._exit(0)
+        return
     # Rejilla XY final: Custom Prompts listos o, sin ellos, la primera imagen; tamaño de las previews.
     ready=[s for s,_ in preview_prompts.prompts(PREVIEW_PROMPTS) if s in custom.items]
     items=[(preview_prompts.custom_text(CACHE,s),custom.items[s]) for s in ready] or \
@@ -335,8 +369,12 @@ def main():
         h=max(2,round(PREVIEW_HEIGHT/16/2)*2); w=max(2,round(PREVIEW_WIDTH/16/2)*2)
     elif PREVIEW_SIZE>0:
         scale=PREVIEW_SIZE/16/math.sqrt(h*w); h=max(2,round(h*scale/2)*2); w=max(2,round(w*scale/2)*2)
-    grid.run(model,min(step,STEPS),[(text,e,(h,w)) for text,e in items],
+    grid.run(model,min(last_step,STEPS),[(text,e,(h,w)) for text,e in items],
              xy_grid.preview_renderer(lambda e,hw: preview(model,scheduler,e,hw,0),globals(),seed_key="PREVIEW_SEED"),
              PREVIEW_SEED if PREVIEW_SEED>0 else (SEED if SEED>0 else random.randint(1,2147483647)))
+    metrics.close()
 
-if __name__=="__main__": main()
+if __name__=="__main__":
+    try: main()
+    except KeyboardInterrupt:
+        sys.stdout.flush(); sys.stderr.flush(); os._exit(0)

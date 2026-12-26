@@ -23,7 +23,7 @@ import threading
 from collections import deque
 from pathlib import Path
 
-from flask import Response, jsonify, request, send_file
+from flask import Response, has_request_context, jsonify, request, send_file
 
 from console_stream import read_console
 from i18n import t
@@ -44,7 +44,11 @@ ERROR_RE = re.compile(r"^\s*\[!\]|(?:ERROR|Error|Exception)")
 # iguales o más rápidos (LTX 2.5 un 15 %). En AMD (ROCm) no se ha probado y se deja como estaba. Si el
 # usuario ya pone PYTORCH_CUDA_ALLOC_CONF o PYTORCH_ALLOC_CONF, se respeta. Idea de Synergyart (PR 94).
 # PyTorch memory settings for everything the GUI launches, NVIDIA only (untested on ROCm).
-ALLOC_CONF = "expandable_segments:True,garbage_collection_threshold:0.8"
+ALLOC_CONF = (
+    "garbage_collection_threshold:0.8"
+    if os.name == "nt"
+    else "expandable_segments:True,garbage_collection_threshold:0.8"
+)
 _ROCM = None
 
 
@@ -75,6 +79,32 @@ def child_env():
     return env
 
 
+def _kill_tree(proc):
+    if proc is None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        except Exception:
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
 def _error_lines(lines):
     """Las (hasta seis) últimas líneas de error de las 120 finales de la consola: la cola las usa para
     decir con palabras por qué falló (job_queue.failure_reason)."""
@@ -101,6 +131,7 @@ class TrainerStream:
         self._progress = None                  # {"step", "total"} del último proceso
         self._proc = None
         self._script = None
+        self._stopping = False
         self._lines = deque(maxlen=MAX_LINES)  # (seq, texto, reemplaza)
         self._seq = 0
         self._done = None                      # (seq, script, código) del último proceso
@@ -111,12 +142,14 @@ class TrainerStream:
     # ------------------------------------------------------------------ estado
     def status(self):
         with self._lock:
-            proc, script, progress, done = self._proc, self._script, self._progress, self._done
+            proc, script, progress, done, stopping = (
+                self._proc, self._script, self._progress, self._done, self._stopping
+            )
             # last: cómo acabó la última ejecución (la cola lo usa para saber si terminó, falló o se paró).
             last = {"script": done[1], "code": done[2], "errors": done[3]} if done is not None else None
             if proc is None or proc.poll() is not None:
-                return {"running": False, "script": None, "pid": None, "progress": progress, "last": last}
-            return {"running": True, "script": script, "pid": proc.pid, "progress": progress, "last": last}
+                return {"running": False, "stopping": False, "script": None, "pid": None, "progress": progress, "last": last}
+            return {"running": True, "stopping": bool(stopping), "script": script, "pid": proc.pid, "progress": progress, "last": last}
 
     def last_code(self):
         """Código de salida de la última ejecución terminada (0 si aún no hubo ninguna)."""
@@ -133,47 +166,81 @@ class TrainerStream:
             self._done = None
             self._progress = None
             self._script = script_name
+            self._stopping = False
+            popen_kwargs = {
+                "cwd": str(self.base_dir),
+                "env": child_env(),
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT,
+            }
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                popen_kwargs["start_new_session"] = True
             self._proc = subprocess.Popen(
                 [sys.executable, "-u", str(script_path)],
-                cwd=str(self.base_dir),
-                env=child_env(),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+                **popen_kwargs,
             )
             proc = self._proc
         self._open_log(script_name)
         threading.Thread(target=self._pump, args=(proc, script_name), daemon=True).start()
         return True, None
 
-    def stop(self):
+    def stop(self, force=None):
         """Mismo protocolo que el /api/stop actual (SIGINT; CTRL_BREAK en Windows)."""
+        if force is None and has_request_context():
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
+                data = {}
+            force = bool(data.get("force")) or (request.args.get("force", "").lower() in ("1", "true"))
+        else:
+            force = bool(force)
         with self._lock:
             proc, script = self._proc, self._script
-        if proc is None or proc.poll() is not None:
-            return {"status": "not_running"}
+            if proc is None or proc.poll() is not None:
+                return {"status": "not_running"}
+            self._stopping = True
+        if force:
+            _kill_tree(proc)
+            return {"status": "killed", "script": script}
         try:
             if os.name == "nt":
                 proc.send_signal(signal.CTRL_BREAK_EVENT)
             else:
-                proc.send_signal(signal.SIGINT)
+                try:
+                    os.killpg(proc.pid, signal.SIGINT)
+                except OSError:
+                    proc.send_signal(signal.SIGINT)
             return {"status": "terminating", "script": script}
         except Exception:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-            return {"status": "terminated", "script": script}
+            _kill_tree(proc)
+            return {"status": "killed", "script": script}
 
     # ----------------------------------------------------------------- consola
     def _open_log(self, script_name):
-        try:
-            self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            self._log = self.log_path.open("w", encoding="utf-8")
-            self._log.write(f"[SYSTEM] {t('Launching {script}...', script=script_name)}\n")
-        except OSError:
+        with self._lock:
+            old_log = self._log
             self._log = None
+            if old_log is not None:
+                try:
+                    old_log.close()
+                except (OSError, ValueError):
+                    pass
+            log = None
+            try:
+                self.log_path.parent.mkdir(parents=True, exist_ok=True)
+                log = self.log_path.open("w", encoding="utf-8")
+                log.write(f"[SYSTEM] {t('Launching {script}...', script=script_name)}\n")
+                log.flush()
+                self._log = log
+            except (OSError, ValueError):
+                if log is not None:
+                    try:
+                        log.close()
+                    except (OSError, ValueError):
+                        pass
+                self._log = None
 
     def _pump(self, proc, script_name):
         # Único lector del pipe: backlog + .log + terminal + suscriptores SSE.
@@ -182,13 +249,20 @@ class TrainerStream:
                 for text, replace in read_console(proc.stdout):
                     self._emit(text, replace)
         finally:
-            self._emit_done(script_name, proc.wait())
-            if self._log is not None:
+            if proc.stdout is not None:
                 try:
-                    self._log.close()
-                except OSError:
+                    proc.stdout.close()
+                except (OSError, ValueError):
                     pass
-                self._log = None
+            rc = proc.wait()
+            with self._lock:
+                if self._log is not None:
+                    try:
+                        self._log.close()
+                    except (OSError, ValueError):
+                        pass
+                    self._log = None
+            self._emit_done(script_name, rc)
 
     def _echo(self, text, replace):
         # Barra de progreso en la consola del servidor (issue 108): se reescribe con "\r" en la misma
@@ -220,18 +294,18 @@ class TrainerStream:
             seq = self._seq
             self._lines.append((seq, text, replace))
             subs = list(self._subs)
-            log = self._log
-        if log is not None:
-            try:
-                log.write(text + ("\r" if replace else "\n"))
-                log.flush()
-            except OSError:
-                pass
+            if self._log is not None:
+                try:
+                    self._log.write(text + ("\r" if replace else "\n"))
+                    self._log.flush()
+                except (OSError, ValueError):
+                    pass
         for q in subs:
             q.put(("line", {"seq": seq, "text": text, "replace": replace}))
 
     def _emit_done(self, script_name, code):
         with self._lock:
+            self._stopping = False
             self._seq += 1
             self._done = (self._seq, script_name, code, _error_lines(self._lines) if code else [])
             subs = list(self._subs)
@@ -243,15 +317,16 @@ class TrainerStream:
         def gen():
             q = queue.Queue()
             with self._lock:
+                cursor = 0 if (since < 0 or since > self._seq) else since
                 self._subs.add(q)
-                backlog = [item for item in self._lines if item[0] > since]
+                backlog = [item for item in self._lines if item[0] > cursor]
                 done = self._done
             try:
                 for seq, text, replace in backlog:
                     yield _sse("line", {"seq": seq, "text": text, "replace": replace})
                 if done is not None:
                     # La ejecución ya terminó: se reenvía el final (si no se vio) y se cierra.
-                    if done[0] > since:
+                    if done[0] > cursor:
                         yield _sse("done", {"seq": done[0], "script": done[1], "code": done[2]})
                     return
                 while True:
